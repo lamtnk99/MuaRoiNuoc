@@ -1,0 +1,193 @@
+from __future__ import annotations
+
+import os
+import sqlite3
+import tempfile
+from pathlib import Path
+
+import pytest
+
+
+TEST_DATA_DIR = Path(tempfile.mkdtemp(prefix="ev3-control-tests-"))
+os.environ["EV3_DATA_DIR"] = str(TEST_DATA_DIR)
+os.environ["EV3_SESSION_SECRET"] = "test-session-secret-with-enough-entropy"
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from ev3_control_web.app import app  # noqa: E402
+
+
+@pytest.fixture(scope="session")
+def authenticated_client() -> tuple[TestClient, str]:
+    client = TestClient(app)
+    response = client.post("/api/auth/setup", json={"password": "mat-khau-test"})
+    assert response.status_code == 200
+    return client, response.json()["csrfToken"]
+
+
+def test_index_serves_heritage_experience() -> None:
+    response = TestClient(app).get("/")
+    assert response.status_code == 200
+    assert "Hồn Rối Nhân Hòa" in response.text
+    assert 'id="actGrid"' in response.text
+    assert "/static/js/heritage-main.js" in response.text
+    assert "data:image/" not in response.text
+
+
+def test_health_and_default_protocol_schema() -> None:
+    client = TestClient(app)
+    assert client.get("/api/health").json() == {
+        "status": "ok",
+        "appVersion": "2.3.0",
+        "protocolVersion": "1",
+    }
+    payload = client.get("/api/default-config").json()
+    assert payload["schemaVersion"] == 2
+    assert payload["opcodes"] == {"hello": 90, "heartbeat": 91, "stopAll": 99}
+    assert [button["opcode"] for button in payload["buttons"]] == list(range(1, 9))
+
+
+def test_runtime_config_has_exactly_eight_games_with_default_opcodes() -> None:
+    payload = TestClient(app).get("/api/runtime-config").json()
+    assert [game["id"] for game in payload["games"]] == list(range(1, 9))
+    assert [game["opcode"] for game in payload["games"]] == list(range(1, 9))
+    assert "buttons" not in payload
+
+
+def test_admin_redirects_and_api_rejects_anonymous_user() -> None:
+    client = TestClient(app)
+    response = client.get("/admin", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/?login=1&next=/admin"
+    assert client.get("/api/admin/games").status_code == 401
+
+
+def test_authenticated_game_update_requires_csrf(authenticated_client: tuple[TestClient, str]) -> None:
+    client, csrf = authenticated_client
+    payload = {"opcode": 1, "runLabel": "Khởi động Tễu", "enabled": True, "timeoutMs": 45000}
+    assert client.put("/api/admin/games/1", json=payload).status_code == 403
+    response = client.put("/api/admin/games/1", json=payload, headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    game = response.json()["game"]
+    assert game["opcode"] == 1
+    assert game["runLabel"] == "Khởi động Tễu"
+    assert game["timeoutMs"] == 45000
+
+
+def test_opcode_is_editable_and_can_be_reused(authenticated_client: tuple[TestClient, str]) -> None:
+    client, csrf = authenticated_client
+    response = client.put(
+        "/api/admin/games/2",
+        json={"runLabel": "Chạy chung action", "enabled": True, "timeoutMs": 30000, "opcode": 1},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 200
+    assert response.json()["game"]["opcode"] == 1
+    games = client.get("/api/runtime-config").json()["games"]
+    assert games[0]["opcode"] == games[1]["opcode"] == 1
+
+
+@pytest.mark.parametrize("opcode", [0, 90])
+def test_opcode_rejects_values_outside_action_range(
+    authenticated_client: tuple[TestClient, str], opcode: int
+) -> None:
+    client, csrf = authenticated_client
+    response = client.put(
+        "/api/admin/games/3",
+        json={"runLabel": "Chạy", "enabled": True, "timeoutMs": 30000, "opcode": opcode},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 422
+
+
+def test_storage_migrates_v21_locked_opcode_schema(tmp_path: Path) -> None:
+    from ev3_control_web.storage import AppStorage
+
+    db_path = tmp_path / "ev3-control.sqlite3"
+    with sqlite3.connect(db_path) as db:
+        db.execute(
+            """
+            CREATE TABLE games (
+                id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 8),
+                opcode INTEGER NOT NULL UNIQUE CHECK(opcode = id),
+                name TEXT NOT NULL,
+                run_label TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+                timeout_ms INTEGER NOT NULL DEFAULT 30000 CHECK(timeout_ms BETWEEN 1000 AND 120000),
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        db.execute(
+            """
+            CREATE TABLE audio_assets (
+                id TEXT PRIMARY KEY,
+                game_id INTEGER NOT NULL UNIQUE REFERENCES games(id) ON DELETE CASCADE,
+                original_name TEXT NOT NULL,
+                stored_name TEXT NOT NULL UNIQUE,
+                mime_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        for game_id in range(1, 9):
+            db.execute(
+                "INSERT INTO games VALUES (?, ?, ?, 'Chạy', 1, 30000, 'legacy')",
+                (game_id, game_id, f"Trò {game_id}"),
+            )
+        db.execute(
+            "INSERT INTO audio_assets VALUES ('old-audio', 1, 'old.wav', 'old.wav', 'audio/wav', 44, 'abc', 'legacy')"
+        )
+
+    migrated = AppStorage(tmp_path)
+    migrated.update_game(1, opcode=2, run_label="Dùng action 2", enabled=True, timeout_ms=30000)
+    games = migrated.runtime_games()
+    assert games[0]["opcode"] == games[1]["opcode"] == 2
+    assert games[0]["audio"]["id"] == "old-audio"
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_audio_upload_serve_and_delete(authenticated_client: tuple[TestClient, str]) -> None:
+    client, csrf = authenticated_client
+    wav = b"RIFF" + (36).to_bytes(4, "little") + b"WAVEfmt " + b"\x00" * 28
+    response = client.post(
+        "/api/admin/games/3/audio",
+        files={"audio": ("test.wav", wav, "audio/wav")},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 200
+    audio = response.json()["game"]["audio"]
+    media = client.get(audio["url"])
+    assert media.status_code == 200
+    assert media.headers["content-type"].startswith("audio/wav")
+    assert "immutable" in media.headers["cache-control"]
+    partial = client.get(audio["url"], headers={"Range": "bytes=0-15"})
+    assert partial.status_code == 206
+    assert partial.headers["content-range"].startswith("bytes 0-15/")
+    deleted = client.delete("/api/admin/games/3/audio", headers={"X-CSRF-Token": csrf})
+    assert deleted.status_code == 200
+    assert deleted.json()["game"]["audio"] is None
+
+
+def test_audio_rejects_fake_content(authenticated_client: tuple[TestClient, str]) -> None:
+    client, csrf = authenticated_client
+    response = client.post(
+        "/api/admin/games/4/audio",
+        files={"audio": ("fake.mp3", b"not really an mp3", "audio/mpeg")},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert response.status_code == 422
+
+
+def test_pwa_and_static_assets_are_available() -> None:
+    client = TestClient(app)
+    assert client.get("/manifest.webmanifest").status_code == 200
+    service_worker = client.get("/sw.js")
+    assert service_worker.status_code == 200
+    assert 'request.headers.has("range")' in service_worker.text
+    assert "response.status !== 200" in service_worker.text
+    assert client.get("/static/css/heritage-control.css").status_code == 200
+    assert client.get("/static/js/admin.js").status_code == 200

@@ -1,0 +1,13 @@
+{
+  "name": "Hồn Rối Nhân Hòa · EV3",
+  "short_name": "Hồn Rối EV3",
+  "description": "Trình diễn di sản múa rối nước kết hợp robot EV3",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#06110e",
+  "theme_color": "#06110e",
+  "icons": [
+    {"src": "/static/favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any"}
+  ]
+}

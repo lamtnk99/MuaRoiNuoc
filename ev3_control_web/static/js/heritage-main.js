@@ -1,0 +1,640 @@
+import { Ev3Controller, ControllerState } from "./controller.js";
+import { DebugLogger } from "./logger.js";
+import { SequenceCounter } from "./protocol.js";
+import { waitForPerformanceCompletion } from "./performance.js";
+import { SimulatorTransport } from "./simulator.js";
+import { SerialTransport } from "./transport.js";
+
+const CONFIG_KEY = "hon-roi.runtime-config.v2";
+const TRUST_KEY = "hon-roi.operator-trusted.v1";
+const SEQUENCE_KEY = "ev3-control.next-sequence.v1";
+const state = {
+  config: null,
+  session: null,
+  authenticated: false,
+  offlineOperator: false,
+  controller: null,
+  logger: null,
+  simulator: null,
+  currentGameId: null,
+  lastResults: new Map(),
+  audio: null,
+  toolbar: null,
+  loginDialog: null,
+  debugDialog: null,
+  debugTimer: null,
+  performanceRunning: false,
+  preparingAudio: false,
+  robotDone: false,
+  audioDone: false,
+  stopRequested: false,
+};
+
+const q = (selector, root = document) => root.querySelector(selector);
+const qa = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>'"]/g, (char) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;",
+  })[char]);
+}
+
+function showToast(message, type = "info", duration = 4200) {
+  let region = q(".op-toast-region");
+  if (!region) {
+    region = document.createElement("div");
+    region.className = "op-toast-region";
+    region.setAttribute("aria-live", "polite");
+    document.body.append(region);
+  }
+  const toast = document.createElement("div");
+  toast.className = `op-toast ${type}`;
+  toast.textContent = message;
+  region.append(toast);
+  setTimeout(() => toast.remove(), duration);
+}
+
+async function responseJson(response) {
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+  return data;
+}
+
+function fallbackConfig() {
+  return {
+    schemaVersion: 2,
+    mailboxes: { command: "cmd", ready: "ready", ack: "ack", done: "done", error: "error" },
+    opcodes: { hello: 90, heartbeat: 91, stopAll: 99 },
+    timings: { baudRate: 115200, handshakeTimeoutMs: 3000, ackTimeoutMs: 1500, heartbeatIntervalMs: 500, watchdogMs: 2000 },
+    games: ["Tễu giáo đầu", "Cày cấy", "Cáo bắt vịt", "Đua thuyền", "Múa rồng", "Tứ linh hội tụ", "Chọi trâu", "Lê Lợi trả gươm"]
+      .map((name, index) => ({
+        id: index + 1, opcode: index + 1, name, runLabel: "Chạy tích trò",
+        enabled: true, timeoutMs: 30000, audio: null,
+      })),
+  };
+}
+
+async function loadConfig() {
+  try {
+    const config = await responseJson(await fetch("/api/runtime-config", { cache: "no-store" }));
+    validateRuntimeConfig(config);
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+    return config;
+  } catch (error) {
+    const cached = localStorage.getItem(CONFIG_KEY);
+    if (cached) {
+      const config = JSON.parse(cached);
+      validateRuntimeConfig(config);
+      showToast("Đang dùng cấu hình đã lưu vì không có mạng");
+      return config;
+    }
+    const config = fallbackConfig();
+    showToast(`Không tải được cấu hình: ${error.message}`, "error");
+    return config;
+  }
+}
+
+function validateRuntimeConfig(config) {
+  if (!config || !Array.isArray(config.games) || config.games.length !== 8) throw new Error("Cấu hình phải có đủ 8 tích trò");
+  const ids = config.games.map((game) => Number(game.id));
+  const opcodes = config.games.map((game) => Number(game.opcode));
+  if (new Set(ids).size !== 8 || ids.some((id, index) => id !== index + 1)) {
+    throw new Error("ID tích trò phải cố định từ 1 đến 8");
+  }
+  if (opcodes.some((opcode) => !Number.isInteger(opcode) || opcode < 1 || opcode > 89)) {
+    throw new Error("Opcode action phải là số nguyên từ 1 đến 89");
+  }
+}
+
+function sequenceCounter() {
+  let initial = Number.parseInt(localStorage.getItem(SEQUENCE_KEY) || "", 10);
+  if (!Number.isInteger(initial) || initial < 1 || initial > 99999) {
+    const random = new Uint32Array(1);
+    crypto.getRandomValues(random);
+    initial = random[0] % 99999 + 1;
+  }
+  return new SequenceCounter(initial, (next) => localStorage.setItem(SEQUENCE_KEY, String(next)));
+}
+
+class SynchronizedAudio {
+  constructor(games) {
+    this.games = new Map(games.map((game) => [game.id, game]));
+    this.raw = new Map();
+    this.decoded = new Map();
+    this.context = null;
+    this.source = null;
+    this.gain = null;
+    this.completion = null;
+    games.filter((game) => game.audio?.url).forEach((game) => this.prefetch(game));
+  }
+
+  prefetch(game) {
+    if (!game.audio?.url || this.raw.has(game.id)) return;
+    const promise = fetch(game.audio.url, { cache: "force-cache" }).then((response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return response.arrayBuffer();
+    });
+    this.raw.set(game.id, promise);
+    promise.catch(() => {});
+  }
+
+  async prepare(game) {
+    if (!game.audio?.url) return { ready: false, warning: "Tích trò này chưa được gắn audio." };
+    try {
+      const AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext;
+      if (!AudioContextClass) throw new Error("trình duyệt không hỗ trợ Web Audio");
+      this.context ||= new AudioContextClass();
+      await this.context.resume();
+      this.prefetch(game);
+      if (!this.decoded.has(game.id)) {
+        const data = await this.raw.get(game.id);
+        this.decoded.set(game.id, await this.context.decodeAudioData(data.slice(0)));
+      }
+      return { ready: true, warning: "" };
+    } catch (error) {
+      return { ready: false, warning: `Không phát được audio (${error.message}); robot vẫn tiếp tục chạy.` };
+    }
+  }
+
+  arm(gameId, ready) {
+    this.#finish("superseded");
+    if (!ready) return Promise.resolve({ reason: "unavailable" });
+    return new Promise((resolve) => {
+      this.completion = { gameId, resolve };
+    });
+  }
+
+  start(gameId) {
+    const buffer = this.decoded.get(gameId);
+    if (!buffer || !this.context) {
+      this.#finish("unavailable", gameId);
+      return false;
+    }
+    this.#stopSource(0);
+    const source = this.context.createBufferSource();
+    const gain = this.context.createGain();
+    source.buffer = buffer;
+    source.connect(gain).connect(this.context.destination);
+    gain.gain.value = 1;
+    source.onended = () => {
+      if (this.source === source) {
+        this.source = null;
+        this.gain = null;
+      }
+      this.#finish("ended", gameId);
+    };
+    source.start();
+    this.source = source;
+    this.gain = gain;
+    return true;
+  }
+
+  stop(fadeSeconds = 0.2, reason = "stopped") {
+    this.#stopSource(fadeSeconds);
+    this.#finish(reason);
+  }
+
+  #stopSource(fadeSeconds) {
+    const source = this.source;
+    const gain = this.gain;
+    if (!source || !gain || !this.context) return;
+    const now = this.context.currentTime;
+    try {
+      gain.gain.cancelScheduledValues(now);
+      gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), now);
+      if (fadeSeconds > 0) gain.gain.exponentialRampToValueAtTime(0.0001, now + fadeSeconds);
+      source.stop(now + fadeSeconds + 0.02);
+    } catch { /* source may already have ended */ }
+    this.source = null;
+    this.gain = null;
+  }
+
+  #finish(reason, gameId = null) {
+    const completion = this.completion;
+    if (!completion || (gameId !== null && completion.gameId !== gameId)) return;
+    this.completion = null;
+    completion.resolve({ reason });
+  }
+}
+
+async function loadSession() {
+  try {
+    const session = await responseJson(await fetch("/api/auth/session", { cache: "no-store" }));
+    state.session = session;
+    state.authenticated = session.authenticated;
+    state.offlineOperator = false;
+    if (session.authenticated) localStorage.setItem(TRUST_KEY, "1");
+  } catch {
+    state.session = null;
+    state.authenticated = localStorage.getItem(TRUST_KEY) === "1";
+    state.offlineOperator = state.authenticated;
+  }
+}
+
+function createEntryButton() {
+  const button = document.createElement("button");
+  button.className = "operator-entry";
+  button.type = "button";
+  button.textContent = "Chế độ trình diễn";
+  button.addEventListener("click", openLogin);
+  document.body.append(button);
+  return button;
+}
+
+function createLoginDialog() {
+  const dialog = document.createElement("dialog");
+  dialog.className = "op-dialog";
+  dialog.innerHTML = `
+    <form class="op-dialog-card" method="dialog">
+      <p class="eyebrow">MÁY VẬN HÀNH</p>
+      <h2>Đăng nhập trình diễn</h2>
+      <p class="login-copy">Chỉ laptop đã pair EV3 mới cần mở chế độ này.</p>
+      <label>Mật khẩu<input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
+      <div class="op-error" role="alert"></div>
+      <div class="op-dialog-actions"><button class="op-btn" value="cancel">Hủy</button><button class="op-btn primary login-submit" type="submit" value="default">Đăng nhập</button></div>
+    </form>`;
+  document.body.append(dialog);
+  const form = q("form", dialog);
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const errorNode = q(".op-error", dialog);
+    const submit = q(".login-submit", dialog);
+    errorNode.textContent = "";
+    submit.disabled = true;
+    const password = new FormData(form).get("password");
+    const setup = state.session?.needsSetup && state.session?.localSetupAllowed;
+    try {
+      const data = await responseJson(await fetch(setup ? "/api/auth/setup" : "/api/auth/login", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password }),
+      }));
+      state.session = { authenticated: true, csrfToken: data.csrfToken };
+      state.authenticated = true;
+      state.offlineOperator = false;
+      localStorage.setItem(TRUST_KEY, "1");
+      await navigator.storage?.persist?.();
+      dialog.close();
+      activateOperator();
+      const next = new URLSearchParams(location.search).get("next");
+      if (next === "/admin") location.assign("/admin");
+    } catch (error) {
+      errorNode.textContent = error.message;
+    } finally {
+      submit.disabled = false;
+    }
+  });
+  return dialog;
+}
+
+function openLogin() {
+  state.loginDialog ||= createLoginDialog();
+  const setup = state.session?.needsSetup && state.session?.localSetupAllowed;
+  q("h2", state.loginDialog).textContent = setup ? "Tạo mật khẩu quản trị" : "Đăng nhập trình diễn";
+  q(".login-copy", state.loginDialog).textContent = setup
+    ? "Đây là lần chạy đầu trên localhost. Hãy tạo mật khẩu tối thiểu 8 ký tự."
+    : "Chỉ laptop đã pair EV3 mới cần mở chế độ này.";
+  q(".login-submit", state.loginDialog).textContent = setup ? "Tạo mật khẩu" : "Đăng nhập";
+  state.loginDialog.showModal();
+  setTimeout(() => q("input", state.loginDialog).focus(), 0);
+}
+
+function createToolbar() {
+  const toolbar = document.createElement("div");
+  toolbar.className = "operator-toolbar";
+  toolbar.innerHTML = `
+    <div class="operator-brand"><span class="operator-state-dot disconnected"></span><strong>EV3 · Máy diễn</strong></div>
+    <div class="operator-state-copy"><b>Chưa kết nối</b><span>Bật chương trình chờ trên EV3</span></div>
+    <button class="op-btn primary connect" type="button">Kết nối EV3</button>
+    <button class="op-btn disconnect" type="button" hidden>Ngắt</button>
+    <button class="op-btn stop" type="button" disabled>Dừng khẩn cấp</button>
+    <details class="op-more"><summary class="op-btn">Tùy chọn</summary><div class="op-menu">
+      <button class="simulate" type="button">Chạy mô phỏng</button>
+      <button class="debug" type="button">Debug & diagnostics</button>
+      <a class="admin-link" href="/admin">Cấu hình 8 trò</a>
+      <button class="logout" type="button">Đăng xuất operator</button>
+    </div></details>`;
+  q(".connect", toolbar).addEventListener("click", connectSerial);
+  q(".disconnect", toolbar).addEventListener("click", () => state.controller?.disconnect());
+  q(".stop", toolbar).addEventListener("click", emergencyStop);
+  q(".simulate", toolbar).addEventListener("click", connectSimulator);
+  q(".debug", toolbar).addEventListener("click", openDebug);
+  q(".logout", toolbar).addEventListener("click", logout);
+  if (state.offlineOperator) {
+    q(".admin-link", toolbar).removeAttribute("href");
+    q(".admin-link", toolbar).classList.add("offline-flag");
+    q(".admin-link", toolbar).textContent = "Admin cần kết nối mạng";
+  }
+  document.body.append(toolbar);
+  return toolbar;
+}
+
+function controllerPresentation() {
+  if (!state.controller) return ["Chưa kết nối", "Bật chương trình chờ trên EV3", "disconnected"];
+  if (state.performanceRunning && state.preparingAudio) return ["Đang chuẩn bị", "Đang chuẩn bị audio trước khi gửi lệnh", "sending"];
+  if (state.performanceRunning && state.robotDone && !state.audioDone) return ["Đang phát audio", "Robot đã hoàn thành · Chờ audio kết thúc", "running"];
+  if (state.performanceRunning && state.audioDone && !state.robotDone) return ["Robot đang chạy", "Audio đã hết · Chờ robot gửi DONE", "running"];
+  const map = {
+    [ControllerState.DISCONNECTED]: ["Chưa kết nối", "Bật chương trình chờ trên EV3", "disconnected"],
+    [ControllerState.CONNECTING]: ["Đang kết nối", state.controller.stateMessage, "sending"],
+    [ControllerState.TRANSPORT]: ["Bluetooth đã mở", state.controller.stateMessage, "sending"],
+    [ControllerState.HANDSHAKING]: ["Đang handshake", state.controller.stateMessage, "sending"],
+    [ControllerState.READY]: ["Sẵn sàng", state.controller.stateMessage, "ready"],
+    [ControllerState.SENDING]: ["Đang gửi lệnh", state.controller.stateMessage, "sending"],
+    [ControllerState.RUNNING]: ["Robot đang chạy", state.controller.stateMessage, "running"],
+    [ControllerState.STOPPING]: ["Đang dừng", state.controller.stateMessage, "running"],
+    [ControllerState.FAULT]: ["Cần kiểm tra", state.controller.stateMessage, "fault"],
+  };
+  return map[state.controller.state] || map[ControllerState.DISCONNECTED];
+}
+
+function renderOperator() {
+  if (!state.toolbar || !state.controller) return;
+  const [title, message, variant] = controllerPresentation();
+  q(".operator-state-copy b", state.toolbar).textContent = state.controller.mode === "simulator" ? `${title} · Mô phỏng` : title;
+  q(".operator-state-copy span", state.toolbar).textContent = state.offlineOperator ? `${message} · Offline` : message;
+  q(".operator-state-dot", state.toolbar).className = `operator-state-dot ${variant}`;
+  const connected = state.controller.connected;
+  q(".connect", state.toolbar).hidden = connected && state.controller.state !== ControllerState.FAULT;
+  q(".connect", state.toolbar).textContent = connected ? "Handshake lại" : "Kết nối EV3";
+  q(".disconnect", state.toolbar).hidden = !connected;
+  q(".stop", state.toolbar).disabled = !state.controller.stopEnabled && !state.performanceRunning;
+  renderActOperator();
+  renderDebug();
+}
+
+function gameStatus(game) {
+  const controller = state.controller;
+  const isCurrent = state.currentGameId === game.id;
+  if (isCurrent && controller) {
+    if (state.performanceRunning && state.preparingAudio) return ["Đang chuẩn bị audio", "sending"];
+    if (state.performanceRunning && state.robotDone && !state.audioDone) return ["Robot đã xong · Audio đang phát", "running"];
+    if (state.performanceRunning && state.audioDone && !state.robotDone) return ["Audio đã hết · Robot đang chạy", "running"];
+    if (controller.state === ControllerState.SENDING) return ["Đang gửi, chờ ACK", "sending"];
+    if (controller.state === ControllerState.RUNNING) return ["Robot và audio đang chạy", "running"];
+    if (controller.state === ControllerState.STOPPING) return ["Đang dừng khẩn cấp", "running"];
+    if (controller.state === ControllerState.FAULT) return [controller.stateMessage, "fault"];
+  }
+  const result = state.lastResults.get(game.id);
+  if (result?.status === "complete") return ["Đã chạy thành công", "complete"];
+  if (result?.status === "stopped") return ["Đã dừng", "fault"];
+  if (result?.status === "fault") return [result.message || "Chạy thất bại", "fault"];
+  if (controller?.state === ControllerState.READY) return ["Sẵn sàng chạy", "ready"];
+  if (controller?.connected) return ["Đang chuẩn bị EV3", "sending"];
+  return ["Chưa kết nối EV3", "disconnected"];
+}
+
+function renderActOperator() {
+  const detail = q("#actDetail.open");
+  if (!detail || !state.authenticated || !state.controller) return;
+  const cards = qa("#actGrid .actcard");
+  const index = cards.findIndex((card) => card.getAttribute("aria-expanded") === "true");
+  if (index < 0) return;
+  const game = state.config.games[index];
+  let panel = q(".act-operator", detail);
+  if (!panel) {
+    panel = document.createElement("div");
+    panel.className = "act-operator";
+    detail.append(panel);
+  }
+  if (!game.enabled) {
+    panel.innerHTML = `<div class="act-status"><i></i><span>Tích trò đang bị tắt trong admin</span></div>`;
+    return;
+  }
+  const [label, variant] = gameStatus(game);
+  const disabled = !state.controller.actionEnabled || state.performanceRunning;
+  const running = state.currentGameId === game.id && state.performanceRunning;
+  const oldWarning = q(".audio-warning", panel)?.textContent || "";
+  panel.innerHTML = `
+    <div class="act-status ${variant}"><i></i><span>${escapeHtml(label)}</span></div>
+    <button class="act-run ${running ? "running" : ""}" type="button" ${disabled ? "disabled" : ""}>${escapeHtml(game.runLabel)}</button>
+    <div class="audio-warning">${escapeHtml(oldWarning)}</div>`;
+  q(".act-run", panel).addEventListener("click", () => runGame(game, panel));
+}
+
+async function runGame(game, panel) {
+  if (!state.controller?.actionEnabled || state.performanceRunning) return;
+  state.currentGameId = game.id;
+  state.lastResults.delete(game.id);
+  state.performanceRunning = true;
+  state.preparingAudio = true;
+  state.robotDone = false;
+  state.audioDone = false;
+  state.stopRequested = false;
+  const setWarning = (message) => {
+    const warning = q(".audio-warning", panel);
+    if (warning) warning.textContent = message;
+  };
+  setWarning(game.audio ? "Đang chuẩn bị audio…" : "Tích trò này chưa được gắn audio.");
+  renderOperator();
+  const prepared = await state.audio.prepare(game);
+  setWarning(prepared.warning);
+  state.preparingAudio = false;
+  if (state.stopRequested) {
+    state.lastResults.set(game.id, { status: "stopped" });
+    state.performanceRunning = false;
+    state.robotDone = false;
+    state.audioDone = false;
+    state.stopRequested = false;
+    renderOperator();
+    return;
+  }
+  const audioCompletion = state.audio.arm(game.id, prepared.ready);
+  renderOperator();
+  try {
+    const performance = await waitForPerformanceCompletion(
+      state.controller.sendAction({ opcode: game.opcode, label: game.name, timeoutMs: game.timeoutMs }),
+      audioCompletion,
+      () => {
+        state.robotDone = true;
+        renderOperator();
+      },
+      () => {
+        state.audioDone = true;
+        renderOperator();
+      },
+    );
+    if (state.stopRequested || performance.audio.reason === "stopped") {
+      state.lastResults.set(game.id, { status: "stopped" });
+    } else if (!["ended", "unavailable"].includes(performance.audio.reason)) {
+      throw new Error("Tích trò bị gián đoạn trước khi audio kết thúc");
+    } else {
+      state.lastResults.set(game.id, { status: "complete", result: performance.robot });
+      showToast(`${game.name} đã hoàn thành sau khi audio kết thúc`, "info");
+    }
+  } catch (error) {
+    state.audio.stop(0.05, state.stopRequested ? "stopped" : "fault");
+    if (state.stopRequested || error.message.includes("STOP_ALL")) {
+      state.lastResults.set(game.id, { status: "stopped" });
+    } else {
+      state.lastResults.set(game.id, { status: "fault", message: error.message });
+      showToast(error.message, "error", 6000);
+    }
+  } finally {
+    state.performanceRunning = false;
+    state.preparingAudio = false;
+    state.robotDone = false;
+    state.audioDone = false;
+    state.stopRequested = false;
+    renderOperator();
+  }
+}
+
+async function connectSerial() {
+  if (state.performanceRunning) return showToast("Hãy đợi tích trò hiện tại kết thúc", "error");
+  if (state.controller.connected && state.controller.state === ControllerState.FAULT) {
+    state.controller.startHandshake().catch((error) => showToast(error.message, "error"));
+    return;
+  }
+  const capabilities = SerialTransport.diagnostics();
+  if (!capabilities.webSerial) {
+    showToast("Chrome hiện tại không hỗ trợ Web Serial", "error", 6000);
+    return;
+  }
+  try {
+    await state.controller.connect(new SerialTransport({ baudRate: state.config.timings.baudRate }), "serial");
+    showToast("EV3-G đã phản hồi READY");
+  } catch (error) {
+    showToast(error.message, "error", 6000);
+  }
+}
+
+async function connectSimulator() {
+  if (state.performanceRunning) return showToast("Hãy đợi tích trò hiện tại kết thúc", "error");
+  state.simulator = new SimulatorTransport(state.config, { ackDelayMs: 100, doneDelayMs: 1000, chunkFrames: true });
+  try {
+    await state.controller.connect(state.simulator, "simulator");
+    showToast("Simulator đã sẵn sàng");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+async function emergencyStop() {
+  state.stopRequested = true;
+  state.audio.stop(0.05, "stopped");
+  if (!state.controller?.stopEnabled) {
+    renderOperator();
+    return;
+  }
+  try {
+    await state.controller.emergencyStop();
+    showToast("Robot xác nhận đã dừng");
+  } catch (error) {
+    showToast(error.message, "error", 6000);
+  }
+}
+
+async function logout() {
+  state.stopRequested = true;
+  state.audio?.stop(0, "stopped");
+  await state.controller?.disconnect();
+  try {
+    if (state.session?.csrfToken) await fetch("/api/auth/logout", { method: "POST", headers: { "X-CSRF-Token": state.session.csrfToken } });
+  } catch { /* offline logout remains local */ }
+  localStorage.removeItem(TRUST_KEY);
+  location.reload();
+}
+
+function activateOperator() {
+  q(".operator-entry")?.remove();
+  if (!state.logger) state.logger = new DebugLogger();
+  if (!state.controller) {
+    state.controller = new Ev3Controller(state.config, state.logger, sequenceCounter());
+    state.audio = new SynchronizedAudio(state.config.games);
+    state.controller.addEventListener("state", () => {
+      if ([ControllerState.FAULT, ControllerState.DISCONNECTED].includes(state.controller.state)) state.audio.stop(0.05, "fault");
+      renderOperator();
+    });
+    state.controller.addEventListener("ack", (event) => {
+      if (event.detail.type === "action" && state.currentGameId) state.audio.start(state.currentGameId);
+    });
+    state.controller.addEventListener("disconnect", () => state.audio.stop(0.05, "fault"));
+    state.logger.addEventListener("entry", renderDebug);
+    state.logger.addEventListener("clear", renderDebug);
+  }
+  state.toolbar ||= createToolbar();
+  const detail = q("#actDetail");
+  new MutationObserver(() => renderActOperator()).observe(detail, { childList: true, attributes: true, attributeFilter: ["class"] });
+  renderOperator();
+}
+
+function createDebugDialog() {
+  const dialog = document.createElement("dialog");
+  dialog.className = "op-dialog op-debug";
+  dialog.innerHTML = `
+    <div class="op-dialog-card" style="height:100%">
+      <div style="display:flex;justify-content:space-between;align-items:start"><div><p class="eyebrow">EV3 TRANSPORT</p><h2>Debug & diagnostics</h2></div><button class="op-btn close-debug">Đóng</button></div>
+      <div class="debug-layout"><dl class="diag-list"></dl><div class="debug-main">
+        <div class="debug-tools">
+          <button class="op-btn clear-log">Xóa log</button><button class="op-btn export-log">Export JSON</button>
+          <label class="op-btn">ACK <input class="sim-ack" type="number" min="0" max="5000" value="100" style="width:56px">ms</label>
+          <label class="op-btn">DONE <input class="sim-done" type="number" min="0" max="30000" value="1000" style="width:62px">ms</label>
+          <label class="op-btn"><input class="drop-ack" type="checkbox"> Mất ACK</label><label class="op-btn"><input class="drop-done" type="checkbox"> Mất DONE</label>
+          <button class="op-btn malformed">Packet lỗi</button><button class="op-btn sim-disconnect">Mất kết nối</button>
+        </div>
+        <div class="log-wrap"><table class="log-table"><thead><tr><th>Thời gian</th><th>Loại</th><th>Sự kiện</th><th>Chi tiết</th><th>Raw</th></tr></thead><tbody></tbody></table></div>
+      </div></div>
+    </div>`;
+  q(".close-debug", dialog).addEventListener("click", () => dialog.close());
+  q(".clear-log", dialog).addEventListener("click", () => state.logger.clear());
+  q(".export-log", dialog).addEventListener("click", exportLogs);
+  const updateSim = () => state.simulator?.setOptions({
+    ackDelayMs: Number(q(".sim-ack", dialog).value), doneDelayMs: Number(q(".sim-done", dialog).value),
+    dropAck: q(".drop-ack", dialog).checked, dropDone: q(".drop-done", dialog).checked,
+  });
+  qa("input", dialog).forEach((input) => input.addEventListener("change", updateSim));
+  q(".malformed", dialog).addEventListener("click", () => state.simulator?.emitMalformedPacket());
+  q(".sim-disconnect", dialog).addEventListener("click", () => state.simulator?.simulateDisconnect());
+  document.body.append(dialog);
+  return dialog;
+}
+
+function openDebug() {
+  state.debugDialog ||= createDebugDialog();
+  renderDebug();
+  state.debugDialog.showModal();
+  clearInterval(state.debugTimer);
+  state.debugTimer = setInterval(renderDebug, 500);
+  state.debugDialog.addEventListener("close", () => clearInterval(state.debugTimer), { once: true });
+}
+
+function renderDebug() {
+  const dialog = state.debugDialog;
+  if (!dialog || !state.controller) return;
+  const diagnostics = state.controller.getDiagnostics();
+  q(".diag-list", dialog).innerHTML = Object.entries(diagnostics).map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value ?? "—")}</dd></div>`).join("");
+  const rows = state.logger.entries.slice(-400).map((entry) => {
+    const time = new Date(entry.timestamp).toLocaleTimeString("vi-VN", { hour12: false, fractionalSecondDigits: 3 });
+    const detail = entry.message || [entry.mailbox, entry.wireValue].filter(Boolean).join(" → ");
+    return `<tr><td>${escapeHtml(time)}</td><td>${escapeHtml(entry.direction)}</td><td>${escapeHtml(entry.event)}</td><td>${escapeHtml(detail)}</td><td title="Bấm để sao chép">${escapeHtml(entry.rawHex || "—")}</td></tr>`;
+  }).join("");
+  q("tbody", dialog).innerHTML = rows || '<tr><td colspan="5">Chưa có sự kiện</td></tr>';
+  qa("tbody td:last-child", dialog).forEach((cell) => cell.addEventListener("click", () => {
+    if (cell.textContent !== "—") navigator.clipboard.writeText(cell.textContent).then(() => showToast("Đã sao chép raw packet"));
+  }));
+}
+
+function exportLogs() {
+  const data = { diagnostics: state.controller.getDiagnostics(), ...state.logger.exportData() };
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `ev3-debug-${Date.now()}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function bootstrap() {
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  state.config = await loadConfig();
+  await loadSession();
+  if (state.authenticated) activateOperator();
+  else createEntryButton();
+  const params = new URLSearchParams(location.search);
+  if (!state.authenticated && params.get("login") === "1") openLogin();
+  globalThis.ev3Control = Object.freeze({
+    get state() { return state.controller?.state || "anonymous"; },
+    get diagnostics() { return state.controller?.getDiagnostics?.() || {}; },
+  });
+}
+
+bootstrap();

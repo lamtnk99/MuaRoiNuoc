@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#06110e">
+    <title>Quản trị tích trò · Hồn Rối Nhân Hòa</title>
+    <link rel="icon" href="/static/favicon.svg?v={{ app_version }}" type="image/svg+xml">
+    <link rel="stylesheet" href="/static/css/admin.css?v={{ app_version }}">
+    <script type="module" src="/static/js/admin.js?v={{ app_version }}"></script>
+  </head>
+  <body>
+    <header class="admin-header">
+      <a class="brand" href="/"><span>HỒN RỐI</span><strong>Nhân Hòa</strong></a>
+      <div>
+        <a class="button ghost" href="/">Mở trang trình diễn</a>
+        <button id="logoutButton" class="button ghost" type="button">Đăng xuất</button>
+      </div>
+    </header>
+
+    <main>
+      <section class="intro">
+        <p class="eyebrow">QUẢN TRỊ BUỔI DIỄN</p>
+        <h1>Thiết lập 8 tích trò</h1>
+        <p>Opcode action có thể đặt từ 1 đến 89 và có thể dùng trùng để nhiều tích trò gọi cùng một chuyển động. Vùng 90–99 được giữ cho hệ thống, hiện dùng 90, 91 và 99. Thay đổi chỉ xuất hiện trên trang trình diễn sau khi tải lại.</p>
+      </section>
+
+      <div id="adminNotice" class="notice" role="status" aria-live="polite" hidden></div>
+      <section id="gameGrid" class="game-grid" aria-label="Cấu hình tích trò">
+        <div class="loading">Đang tải cấu hình…</div>
+      </section>
+    </main>
+
+    <div id="toastRegion" class="toast-region" aria-live="polite"></div>
+  </body>
+</html>

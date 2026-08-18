@@ -1,0 +1,8 @@
+{
+  "name": "ev3-control-web-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test tests/js/*.test.mjs"
+  }
+}

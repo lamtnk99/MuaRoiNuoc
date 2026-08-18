@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=75", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ev3-control-web"
+version = "2.3.0"
+description = "Website di san Hon Roi Nhan Hoa dieu khien EV3 qua Bluetooth SPP"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi>=0.115,<1",
+  "jinja2>=3.1,<4",
+  "uvicorn[standard]>=0.34,<1",
+  "python-multipart>=0.0.20,<1",
+]
+
+[project.optional-dependencies]
+dev = [
+  "httpx>=0.28,<1",
+  "pytest>=8.3,<9",
+]
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["ev3_control_web*"]
+
+[tool.setuptools.package-data]
+ev3_control_web = ["templates/*.html", "static/*.svg", "static/*.webmanifest", "static/*.js", "static/css/*.css", "static/fonts/*", "static/js/*.js", "static/media/heritage/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
