@@ -70,11 +70,21 @@ export class Ev3Controller extends EventTarget {
     this.mode = mode;
     this.parser.reset();
     this.#bindTransport();
-    this.#setState(ControllerState.CONNECTING, mode === "simulator" ? "Đang khởi động mô phỏng…" : "Đang mở Bluetooth serial…");
+    const connectingMessage = mode === "simulator"
+      ? "Đang khởi động mô phỏng…"
+      : mode === "serial-com"
+        ? "Đang mở cổng COM đã chọn…"
+        : "Đang mở Bluetooth serial…";
+    this.#setState(ControllerState.CONNECTING, connectingMessage);
 
     try {
       await transport.connect();
-      this.#setState(ControllerState.TRANSPORT, "Bluetooth đã mở. Đang kiểm tra chương trình EV3-G…");
+      this.#setState(
+        ControllerState.TRANSPORT,
+        mode === "serial-com"
+          ? "Cổng COM đã mở. Đang kiểm tra chương trình EV3-G…"
+          : "Bluetooth đã mở. Đang kiểm tra chương trình EV3-G…",
+      );
       return await this.startHandshake();
     } catch (error) {
       if (this.state !== ControllerState.FAULT) {
@@ -90,7 +100,12 @@ export class Ev3Controller extends EventTarget {
     this.#clearPending(new Error("Handshake lại"), false);
     this.#stopHeartbeat();
     this.lastHeartbeatAckAt = null;
-    this.#setState(ControllerState.HANDSHAKING, "Đã kết nối Bluetooth. Đang chờ READY từ EV3-G…");
+    this.#setState(
+      ControllerState.HANDSHAKING,
+      this.mode === "serial-com"
+        ? "Đã kết nối COM. Đang chờ READY từ EV3-G…"
+        : "Đã kết nối Bluetooth. Đang chờ READY từ EV3-G…",
+    );
 
     const sequenceId = this.sequenceCounter.next();
     const opcode = this.config.opcodes.hello;
@@ -505,11 +520,20 @@ export class Ev3Controller extends EventTarget {
   }
 
   #friendlyError(error) {
-    if (error?.name === "NotFoundError") return "Bạn chưa chọn thiết bị EV3.";
-    if (error?.name === "InvalidStateError") return "Cổng Bluetooth đang được ứng dụng khác sử dụng.";
+    const manualCom = this.mode === "serial-com";
+    if (error?.name === "NotFoundError") {
+      return manualCom ? "Bạn chưa chọn cổng COM của EV3." : "Bạn chưa chọn thiết bị EV3.";
+    }
+    if (error?.name === "InvalidStateError") {
+      return manualCom
+        ? "Cổng COM đang được ứng dụng khác sử dụng. Hãy đóng PowerShell, Chrome khác và LEGO Software."
+        : "Cổng Bluetooth đang được ứng dụng khác sử dụng.";
+    }
     if (error?.name === "NetworkError") {
       const detail = error.message ? ` Chi tiết Chrome: ${error.message}` : "";
-      return `Không thể mở Bluetooth SPP. Hãy pair lại EV3 và đóng LEGO Software.${detail}`;
+      return manualCom
+        ? `Không thể mở cổng COM đã chọn. Hãy chọn cổng Outgoing của EV3 và đóng ứng dụng đang giữ cổng.${detail}`
+        : `Không thể mở Bluetooth SPP. Hãy pair lại EV3 và đóng LEGO Software.${detail}`;
     }
     return error?.message || "Lỗi kết nối không xác định";
   }

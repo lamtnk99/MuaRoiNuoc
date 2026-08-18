@@ -1,3 +1,3 @@
 """EV3 Control Web package."""
 
-__version__ = "2.3.0"
+__version__ = "2.3.1"

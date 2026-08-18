@@ -3,7 +3,7 @@ import { DebugLogger } from "./logger.js";
 import { SequenceCounter } from "./protocol.js";
 import { waitForPerformanceCompletion } from "./performance.js";
 import { SimulatorTransport } from "./simulator.js";
-import { SerialTransport } from "./transport.js";
+import { SerialSelectionMode, SerialTransport } from "./transport.js";
 
 const CONFIG_KEY = "hon-roi.runtime-config.v2";
 const TRUST_KEY = "hon-roi.operator-trusted.v1";
@@ -304,6 +304,7 @@ function createToolbar() {
     <div class="operator-brand"><span class="operator-state-dot disconnected"></span><strong>EV3 · Máy diễn</strong></div>
     <div class="operator-state-copy"><b>Chưa kết nối</b><span>Bật chương trình chờ trên EV3</span></div>
     <button class="op-btn primary connect" type="button">Kết nối EV3</button>
+    <button class="op-btn connect-com" type="button" title="Windows 10: chọn cổng Outgoing như COM4">COM Win10</button>
     <button class="op-btn disconnect" type="button" hidden>Ngắt</button>
     <button class="op-btn stop" type="button" disabled>Dừng khẩn cấp</button>
     <details class="op-more"><summary class="op-btn">Tùy chọn</summary><div class="op-menu">
@@ -312,7 +313,8 @@ function createToolbar() {
       <a class="admin-link" href="/admin">Cấu hình 8 trò</a>
       <button class="logout" type="button">Đăng xuất operator</button>
     </div></details>`;
-  q(".connect", toolbar).addEventListener("click", connectSerial);
+  q(".connect", toolbar).addEventListener("click", () => connectSerial(SerialSelectionMode.BLUETOOTH));
+  q(".connect-com", toolbar).addEventListener("click", () => connectSerial(SerialSelectionMode.MANUAL));
   q(".disconnect", toolbar).addEventListener("click", () => state.controller?.disconnect());
   q(".stop", toolbar).addEventListener("click", emergencyStop);
   q(".simulate", toolbar).addEventListener("click", connectSimulator);
@@ -353,8 +355,13 @@ function renderOperator() {
   q(".operator-state-copy span", state.toolbar).textContent = state.offlineOperator ? `${message} · Offline` : message;
   q(".operator-state-dot", state.toolbar).className = `operator-state-dot ${variant}`;
   const connected = state.controller.connected;
+  const connectionBusy = [ControllerState.CONNECTING, ControllerState.TRANSPORT, ControllerState.HANDSHAKING]
+    .includes(state.controller.state);
   q(".connect", state.toolbar).hidden = connected && state.controller.state !== ControllerState.FAULT;
   q(".connect", state.toolbar).textContent = connected ? "Handshake lại" : "Kết nối EV3";
+  q(".connect", state.toolbar).disabled = connectionBusy || state.performanceRunning;
+  q(".connect-com", state.toolbar).hidden = connected;
+  q(".connect-com", state.toolbar).disabled = connectionBusy || state.performanceRunning;
   q(".disconnect", state.toolbar).hidden = !connected;
   q(".stop", state.toolbar).disabled = !state.controller.stopEnabled && !state.performanceRunning;
   renderActOperator();
@@ -478,7 +485,7 @@ async function runGame(game, panel) {
   }
 }
 
-async function connectSerial() {
+async function connectSerial(selectionMode = SerialSelectionMode.BLUETOOTH) {
   if (state.performanceRunning) return showToast("Hãy đợi tích trò hiện tại kết thúc", "error");
   if (state.controller.connected && state.controller.state === ControllerState.FAULT) {
     state.controller.startHandshake().catch((error) => showToast(error.message, "error"));
@@ -490,7 +497,11 @@ async function connectSerial() {
     return;
   }
   try {
-    await state.controller.connect(new SerialTransport({ baudRate: state.config.timings.baudRate }), "serial");
+    const manualCom = selectionMode === SerialSelectionMode.MANUAL;
+    await state.controller.connect(new SerialTransport({
+      baudRate: state.config.timings.baudRate,
+      selectionMode,
+    }), manualCom ? "serial-com" : "serial");
     showToast("EV3-G đã phản hồi READY");
   } catch (error) {
     showToast(error.message, "error", 6000);

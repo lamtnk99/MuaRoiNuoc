@@ -1,13 +1,27 @@
 const SPP_UUID = "00001101-0000-1000-8000-00805f9b34fb";
 
+export const SerialSelectionMode = Object.freeze({
+  BLUETOOTH: "bluetooth",
+  MANUAL: "manual",
+});
+
+export function serialRequestOptions(selectionMode = SerialSelectionMode.BLUETOOTH) {
+  if (selectionMode === SerialSelectionMode.MANUAL) return undefined;
+  if (selectionMode === SerialSelectionMode.BLUETOOTH) {
+    return { filters: [{ bluetoothServiceClassId: SPP_UUID }] };
+  }
+  throw new TypeError(`Chế độ chọn serial không hợp lệ: ${selectionMode}`);
+}
+
 function transportEvent(type, detail = {}) {
   return new CustomEvent(type, { detail });
 }
 
 export class SerialTransport extends EventTarget {
-  constructor({ baudRate = 115200 } = {}) {
+  constructor({ baudRate = 115200, selectionMode = SerialSelectionMode.BLUETOOTH } = {}) {
     super();
     this.baudRate = baudRate;
+    this.selectionMode = selectionMode;
     this.port = null;
     this.reader = null;
     this.writer = null;
@@ -42,9 +56,10 @@ export class SerialTransport extends EventTarget {
     if (this.connected) return;
 
     this.disconnecting = false;
-    this.port = await navigator.serial.requestPort({
-      filters: [{ bluetoothServiceClassId: SPP_UUID }],
-    });
+    const requestOptions = serialRequestOptions(this.selectionMode);
+    this.port = requestOptions
+      ? await navigator.serial.requestPort(requestOptions)
+      : await navigator.serial.requestPort();
     try {
       await this.port.open({ baudRate: this.baudRate, bufferSize: 4096 });
     } catch (error) {
@@ -179,7 +194,8 @@ export class SerialTransport extends EventTarget {
 
   getDiagnostics() {
     return {
-      mode: "EV3 thật",
+      mode: this.selectionMode === SerialSelectionMode.MANUAL ? "EV3 thật · COM thủ công" : "EV3 thật · Bluetooth SPP",
+      selectionMode: this.selectionMode,
       permission: this.port ? "Đã cấp" : "Chưa chọn thiết bị",
       connected: this.connected,
       logicalConnected: this.port?.connected ?? "—",

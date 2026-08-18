@@ -1,7 +1,25 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { SerialTransport } from "../../ev3_control_web/static/js/transport.js";
+import {
+  SerialSelectionMode,
+  SerialTransport,
+  serialRequestOptions,
+} from "../../ev3_control_web/static/js/transport.js";
+
+test("Bluetooth mode filters the picker to the standard SPP service", () => {
+  assert.deepEqual(serialRequestOptions(SerialSelectionMode.BLUETOOTH), {
+    filters: [{ bluetoothServiceClassId: "00001101-0000-1000-8000-00805f9b34fb" }],
+  });
+});
+
+test("manual mode opens the unfiltered serial picker for mapped Windows COM ports", () => {
+  assert.equal(serialRequestOptions(SerialSelectionMode.MANUAL), undefined);
+});
+
+test("unknown serial selection mode is rejected", () => {
+  assert.throws(() => serialRequestOptions("unknown"), /không hợp lệ/);
+});
 
 test("priority packet jumps ahead of normal packets waiting to be written", async () => {
   const transport = new SerialTransport();

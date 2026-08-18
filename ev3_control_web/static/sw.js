@@ -1,4 +1,4 @@
-const CACHE = "hon-roi-ev3-v2-3";
+const CACHE = "hon-roi-ev3-v2-3-1";
 const SHELL = [
   "/", "/manifest.webmanifest", "/static/favicon.svg",
   "/static/css/heritage-control.css", "/static/fonts/fonts.css",

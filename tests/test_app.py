@@ -38,7 +38,7 @@ def test_health_and_default_protocol_schema() -> None:
     client = TestClient(app)
     assert client.get("/api/health").json() == {
         "status": "ok",
-        "appVersion": "2.3.0",
+        "appVersion": "2.3.1",
         "protocolVersion": "1",
     }
     payload = client.get("/api/default-config").json()

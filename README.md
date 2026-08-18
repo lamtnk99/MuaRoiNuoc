@@ -21,7 +21,7 @@ py -3.12 -m venv .venv
 1. Bật Bluetooth trên EV3, tắt chế độ `iPhone/iPad/iPod` và pair brick trong Windows.
 2. Chạy chương trình EV3-G chờ Numeric Mailbox theo [hướng dẫn EV3-G](docs/ev3-g-setup.md).
 3. Đóng LEGO EV3 Software và ứng dụng khác đang giữ cổng serial.
-4. Đăng nhập website, bấm **Kết nối EV3**, chọn brick đã pair và đợi trạng thái **Sẵn sàng**.
+4. Đăng nhập website, bấm **Kết nối EV3**, chọn brick đã pair và đợi trạng thái **Sẵn sàng**. Trên Windows 10, có thể bấm **COM Win10** rồi chọn cổng Outgoing đã ánh xạ như `COM4`.
 5. Mở chi tiết một tích trò và bấm **Chạy**. Chỉ một trò chạy tại một thời điểm; **Dừng khẩn cấp** luôn khả dụng.
 
 Nút **Mô phỏng** cho phép thử đủ luồng READY/ACK/DONE, timeout, packet lỗi và disconnect mà không cần EV3 thật.
