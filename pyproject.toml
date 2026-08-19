@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ev3-control-web"
-version = "2.3.1"
+version = "2.3.2"
 description = "Website di san Hon Roi Nhan Hoa dieu khien EV3 qua Bluetooth SPP"
 readme = "README.md"
 requires-python = ">=3.12"

@@ -106,3 +106,21 @@ test("unexpected disconnect rejects the running action and locks STOP", async ()
   assert.equal(controller.actionEnabled, false);
   assert.equal(controller.stopEnabled, false);
 });
+
+test("a long action is not faulted when EV3 cannot ACK heartbeat while busy", async () => {
+  const cfg = config();
+  cfg.timings.heartbeatIntervalMs = 10;
+  cfg.timings.watchdogMs = 25;
+  const simulator = new SimulatorTransport(cfg, {
+    ackDelayMs: 5,
+    doneDelayMs: 70,
+    dropHeartbeatAck: true,
+    chunkFrames: false,
+  });
+  const controller = new Ev3Controller(cfg, new DebugLogger());
+  await controller.connect(simulator, "simulator");
+  const result = await controller.sendAction({ ...button, timeoutMs: 150 });
+  assert.ok(result.doneLatencyMs >= 60);
+  assert.equal(controller.state, ControllerState.READY);
+  await controller.disconnect();
+});

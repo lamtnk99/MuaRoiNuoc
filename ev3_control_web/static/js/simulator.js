@@ -18,6 +18,7 @@ export class SimulatorTransport extends EventTarget {
       doneDelayMs: 700,
       dropAck: false,
       dropDone: false,
+      dropHeartbeatAck: false,
       chunkFrames: true,
       ...options,
     };
@@ -64,7 +65,9 @@ export class SimulatorTransport extends EventTarget {
     }
 
     if (opcode === heartbeat) {
-      this.#scheduleMailbox(this.config.mailboxes.ack, wireValue, Math.min(this.options.ackDelayMs, 200));
+      if (!this.options.dropHeartbeatAck) {
+        this.#scheduleMailbox(this.config.mailboxes.ack, wireValue, Math.min(this.options.ackDelayMs, 200));
+      }
       return;
     }
 

@@ -1,3 +1,4 @@
+import { SynchronizedAudio } from "./audio.js";
 import { Ev3Controller, ControllerState } from "./controller.js";
 import { DebugLogger } from "./logger.js";
 import { SequenceCounter } from "./protocol.js";
@@ -114,107 +115,6 @@ function sequenceCounter() {
     initial = random[0] % 99999 + 1;
   }
   return new SequenceCounter(initial, (next) => localStorage.setItem(SEQUENCE_KEY, String(next)));
-}
-
-class SynchronizedAudio {
-  constructor(games) {
-    this.games = new Map(games.map((game) => [game.id, game]));
-    this.raw = new Map();
-    this.decoded = new Map();
-    this.context = null;
-    this.source = null;
-    this.gain = null;
-    this.completion = null;
-    games.filter((game) => game.audio?.url).forEach((game) => this.prefetch(game));
-  }
-
-  prefetch(game) {
-    if (!game.audio?.url || this.raw.has(game.id)) return;
-    const promise = fetch(game.audio.url, { cache: "force-cache" }).then((response) => {
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return response.arrayBuffer();
-    });
-    this.raw.set(game.id, promise);
-    promise.catch(() => {});
-  }
-
-  async prepare(game) {
-    if (!game.audio?.url) return { ready: false, warning: "Tích trò này chưa được gắn audio." };
-    try {
-      const AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext;
-      if (!AudioContextClass) throw new Error("trình duyệt không hỗ trợ Web Audio");
-      this.context ||= new AudioContextClass();
-      await this.context.resume();
-      this.prefetch(game);
-      if (!this.decoded.has(game.id)) {
-        const data = await this.raw.get(game.id);
-        this.decoded.set(game.id, await this.context.decodeAudioData(data.slice(0)));
-      }
-      return { ready: true, warning: "" };
-    } catch (error) {
-      return { ready: false, warning: `Không phát được audio (${error.message}); robot vẫn tiếp tục chạy.` };
-    }
-  }
-
-  arm(gameId, ready) {
-    this.#finish("superseded");
-    if (!ready) return Promise.resolve({ reason: "unavailable" });
-    return new Promise((resolve) => {
-      this.completion = { gameId, resolve };
-    });
-  }
-
-  start(gameId) {
-    const buffer = this.decoded.get(gameId);
-    if (!buffer || !this.context) {
-      this.#finish("unavailable", gameId);
-      return false;
-    }
-    this.#stopSource(0);
-    const source = this.context.createBufferSource();
-    const gain = this.context.createGain();
-    source.buffer = buffer;
-    source.connect(gain).connect(this.context.destination);
-    gain.gain.value = 1;
-    source.onended = () => {
-      if (this.source === source) {
-        this.source = null;
-        this.gain = null;
-      }
-      this.#finish("ended", gameId);
-    };
-    source.start();
-    this.source = source;
-    this.gain = gain;
-    return true;
-  }
-
-  stop(fadeSeconds = 0.2, reason = "stopped") {
-    this.#stopSource(fadeSeconds);
-    this.#finish(reason);
-  }
-
-  #stopSource(fadeSeconds) {
-    const source = this.source;
-    const gain = this.gain;
-    if (!source || !gain || !this.context) return;
-    const now = this.context.currentTime;
-    try {
-      gain.gain.cancelScheduledValues(now);
-      gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), now);
-      if (fadeSeconds > 0) gain.gain.exponentialRampToValueAtTime(0.0001, now + fadeSeconds);
-      source.stop(now + fadeSeconds + 0.02);
-    } catch { /* source may already have ended */ }
-    this.source = null;
-    this.gain = null;
-  }
-
-  #finish(reason, gameId = null) {
-    const completion = this.completion;
-    if (!completion || (gameId !== null && completion.gameId !== gameId)) return;
-    this.completion = null;
-    completion.resolve({ reason });
-  }
 }
 
 async function loadSession() {
@@ -550,7 +450,7 @@ function activateOperator() {
   if (!state.logger) state.logger = new DebugLogger();
   if (!state.controller) {
     state.controller = new Ev3Controller(state.config, state.logger, sequenceCounter());
-    state.audio = new SynchronizedAudio(state.config.games);
+    state.audio = new SynchronizedAudio(state.config.games, state.logger);
     state.controller.addEventListener("state", () => {
       if ([ControllerState.FAULT, ControllerState.DISCONNECTED].includes(state.controller.state)) state.audio.stop(0.05, "fault");
       renderOperator();
@@ -625,7 +525,10 @@ function renderDebug() {
 }
 
 function exportLogs() {
-  const data = { diagnostics: state.controller.getDiagnostics(), ...state.logger.exportData() };
+  const data = {
+    diagnostics: { ...state.controller.getDiagnostics(), ...state.audio?.getDiagnostics?.() },
+    ...state.logger.exportData(),
+  };
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
   const link = document.createElement("a");
   link.href = url;

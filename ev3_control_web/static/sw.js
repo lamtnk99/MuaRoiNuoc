@@ -1,4 +1,4 @@
-const CACHE = "hon-roi-ev3-v2-3-1";
+const CACHE = "hon-roi-ev3-v2-3-2";
 const SHELL = [
   "/", "/manifest.webmanifest", "/static/favicon.svg",
   "/static/css/heritage-control.css", "/static/fonts/fonts.css",
@@ -6,6 +6,7 @@ const SHELL = [
   "/static/fonts/newsreader-vietnamese.woff2", "/static/fonts/newsreader-latin-ext.woff2", "/static/fonts/newsreader-latin.woff2",
   "/static/fonts/newsreader-italic-vietnamese.woff2", "/static/fonts/newsreader-italic-latin-ext.woff2", "/static/fonts/newsreader-italic-latin.woff2",
   "/static/js/heritage-main.js",
+  "/static/js/audio.js",
   "/static/js/performance.js",
   "/static/js/controller.js", "/static/js/logger.js", "/static/js/protocol.js",
   "/static/js/simulator.js", "/static/js/transport.js"

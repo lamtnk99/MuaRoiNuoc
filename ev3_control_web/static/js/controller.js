@@ -415,6 +415,9 @@ export class Ev3Controller extends EventTarget {
     this.pending = null;
     this.metrics.ackLatencyMs ??= performance.now() - pending.startedAt;
     this.metrics.doneLatencyMs = performance.now() - pending.startedAt;
+    // A long EV3-G My Block may not ACK heartbeat while it owns the brick's
+    // execution path. Give the receiver a fresh watchdog window after DONE.
+    this.lastHeartbeatAckAt = Date.now();
     this.#emitMetrics();
     this.#setState(ControllerState.READY, pending.type === "stop" ? "Robot đã dừng và sẵn sàng." : `Hoàn thành “${pending.label}”.`);
     if (pending.type === "stop") {
@@ -440,7 +443,12 @@ export class Ev3Controller extends EventTarget {
     this.#stopHeartbeat();
     const tick = async () => {
       if (!this.connected || this.state === ControllerState.HANDSHAKING) return;
-      if (this.lastHeartbeatAckAt && Date.now() - this.lastHeartbeatAckAt > this.config.timings.watchdogMs) {
+      // Keep transmitting heartbeat during an action, but do not treat missing
+      // ACK as a browser fault while EV3-G is legitimately busy. The action's
+      // own DONE timeout remains authoritative. Once READY again, heartbeat ACK
+      // is enforced normally.
+      const actionInProgress = this.pending?.type === "action";
+      if (!actionInProgress && this.lastHeartbeatAckAt && Date.now() - this.lastHeartbeatAckAt > this.config.timings.watchdogMs) {
         const error = new Error("Mất phản hồi heartbeat từ EV3-G");
         this.#enterFault(error.message, error);
         return;
