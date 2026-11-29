@@ -1,4 +1,4 @@
-const state = { session: null, games: [], maxAudioBytes: 50 * 1024 * 1024 };
+const state = { session: null, games: [], maxAudioBytes: 50 * 1024 * 1024, maxActionSeconds: 120 };
 const byId = (id) => document.getElementById(id);
 
 function escapeHtml(value) {
@@ -39,7 +39,7 @@ function render() {
       <div class="fields">
         <label class="field"><span>Tên nút chạy</span><input class="run-label" type="text" maxlength="40" value="${escapeHtml(game.runLabel)}"></label>
         <label class="field"><span>Opcode EV3</span><input class="opcode-input" type="number" min="1" max="89" step="1" value="${game.opcode}"></label>
-        <label class="field"><span>Timeout DONE</span><input class="timeout" type="number" min="1" max="120" value="${Math.round(game.timeoutMs / 1000)}"></label>
+        <label class="field"><span>Timeout DONE (giây)</span><input class="timeout" type="number" min="1" max="${state.maxActionSeconds}" step="1" required value="${Math.round(game.timeoutMs / 1000)}"></label>
       </div>
       <div class="audio-panel">
         <span class="audio-label">Audio đồng bộ sau ACK</span>
@@ -83,6 +83,11 @@ function replaceGame(game) {
 }
 
 async function saveGame(gameId, card) {
+  const timeout = card.querySelector(".timeout");
+  if (!timeout.reportValidity()) {
+    toast(`Timeout DONE phải từ 1 đến ${state.maxActionSeconds} giây.`, "error");
+    return;
+  }
   setBusy(card, true);
   try {
     const data = await json(await fetch(`/api/admin/games/${gameId}`, {
@@ -92,7 +97,7 @@ async function saveGame(gameId, card) {
         opcode: Number(card.querySelector(".opcode-input").value),
         runLabel: card.querySelector(".run-label").value,
         enabled: card.querySelector(".enabled").checked,
-        timeoutMs: Number(card.querySelector(".timeout").value) * 1000,
+        timeoutMs: Number(timeout.value) * 1000,
       }),
     }));
     replaceGame(data.game);
@@ -167,6 +172,7 @@ async function bootstrap() {
     const data = await json(await fetch("/api/admin/games", { cache: "no-store" }));
     state.games = data.games;
     state.maxAudioBytes = data.maxAudioBytes;
+    if (Number.isInteger(data.maxActionTimeoutMs)) state.maxActionSeconds = data.maxActionTimeoutMs / 1000;
     byId("logoutButton").addEventListener("click", logout);
     byId("adminNotice").hidden = false;
     byId("adminNotice").textContent = "Sau khi lưu, hãy tải lại trang trình diễn khi robot đang rảnh.";

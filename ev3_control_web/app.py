@@ -14,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__
 from .config import PROTOCOL_VERSION, get_default_config
+from .pybricks.core import MAX_ACTION_TIMEOUT_MS
 from .security import SESSION_COOKIE, SESSION_MAX_AGE, Session, SessionSigner, hash_password, verify_password
 from .storage import MAX_AUDIO_BYTES, AppStorage
 from .spike import build_program
@@ -44,7 +45,7 @@ class GameUpdate(BaseModel):
     opcode: int = Field(ge=1, le=89)
     runLabel: str = Field(min_length=1, max_length=40)
     enabled: bool
-    timeoutMs: int = Field(ge=1000, le=120000)
+    timeoutMs: int = Field(ge=1000, le=MAX_ACTION_TIMEOUT_MS)
 
 
 SurveyChoice = Annotated[str, Field(min_length=1, max_length=300)]
@@ -261,7 +262,8 @@ async def auth_logout(request: Request, x_csrf_token: str | None = Header(defaul
 @app.get("/api/admin/games")
 async def admin_games(request: Request) -> dict:
     _require_session(request)
-    return {"games": storage.runtime_games(), "maxAudioBytes": MAX_AUDIO_BYTES}
+    return {"games": storage.runtime_games(), "maxAudioBytes": MAX_AUDIO_BYTES,
+            "maxActionTimeoutMs": MAX_ACTION_TIMEOUT_MS}
 
 
 @app.put("/api/admin/games/{game_id}")

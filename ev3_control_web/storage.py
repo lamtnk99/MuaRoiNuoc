@@ -11,6 +11,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
 
+from .pybricks.core import MAX_ACTION_TIMEOUT_MS
+
 
 GAME_NAMES = (
     "Tễu giáo đầu",
@@ -30,6 +32,15 @@ ALLOWED_AUDIO = {
     "audio/ogg": ("ogg",),
 }
 MAX_AUDIO_BYTES = 50 * 1024 * 1024
+GAMES_COLUMNS = f"""(
+    id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 8),
+    opcode INTEGER NOT NULL CHECK(opcode BETWEEN 1 AND 89),
+    name TEXT NOT NULL,
+    run_label TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+    timeout_ms INTEGER NOT NULL DEFAULT 30000 CHECK(timeout_ms BETWEEN 1000 AND {MAX_ACTION_TIMEOUT_MS}),
+    updated_at TEXT NOT NULL
+)"""
 
 
 def utc_now() -> str:
@@ -74,20 +85,8 @@ class AppStorage:
 
     def _initialize(self) -> None:
         with self._lock, self._connect() as db:
-            db.execute(
-                """
-                CREATE TABLE IF NOT EXISTS games (
-                    id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 8),
-                    opcode INTEGER NOT NULL CHECK(opcode BETWEEN 1 AND 89),
-                    name TEXT NOT NULL,
-                    run_label TEXT NOT NULL,
-                    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
-                    timeout_ms INTEGER NOT NULL DEFAULT 30000 CHECK(timeout_ms BETWEEN 1000 AND 120000),
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            self._migrate_locked_opcode_schema(db)
+            db.execute(f"CREATE TABLE IF NOT EXISTS games {GAMES_COLUMNS}")
+            self._migrate_games_schema(db)
             db.execute(
                 """
                 CREATE TABLE IF NOT EXISTS audio_assets (
@@ -160,42 +159,31 @@ class AppStorage:
                        (json.dumps(normalized), utc_now()))
         return normalized
 
-    def _migrate_locked_opcode_schema(self, db: sqlite3.Connection) -> None:
-        """Remove the v2.1 opcode=id/UNIQUE constraints without losing data."""
+    def _migrate_games_schema(self, db: sqlite3.Connection) -> None:
+        """Upgrade old opcode and timeout constraints while keeping scene IDs."""
         row = db.execute(
             "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'games'"
         ).fetchone()
         schema = "".join(str(row["sql"] or "").lower().split()) if row else ""
-        if "check(opcode=id)" not in schema and "opcodeintegernotnullunique" not in schema:
+        locked_opcode = "check(opcode=id)" in schema or "opcodeintegernotnullunique" in schema
+        old_timeout = "check(timeout_msbetween1000and120000)" in schema
+        if not (locked_opcode or old_timeout):
             return
 
         db.commit()
         db.execute("PRAGMA foreign_keys = OFF")
         try:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("DROP TABLE IF EXISTS games_opcode_migration")
+            db.execute(f"CREATE TABLE games_new {GAMES_COLUMNS}")
             db.execute(
                 """
-                CREATE TABLE games_opcode_migration (
-                    id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 8),
-                    opcode INTEGER NOT NULL CHECK(opcode BETWEEN 1 AND 89),
-                    name TEXT NOT NULL,
-                    run_label TEXT NOT NULL,
-                    enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
-                    timeout_ms INTEGER NOT NULL DEFAULT 30000 CHECK(timeout_ms BETWEEN 1000 AND 120000),
-                    updated_at TEXT NOT NULL
-                )
-                """
-            )
-            db.execute(
-                """
-                INSERT INTO games_opcode_migration
+                INSERT INTO games_new
                     (id, opcode, name, run_label, enabled, timeout_ms, updated_at)
                 SELECT id, opcode, name, run_label, enabled, timeout_ms, updated_at FROM games
                 """
             )
             db.execute("DROP TABLE games")
-            db.execute("ALTER TABLE games_opcode_migration RENAME TO games")
+            db.execute("ALTER TABLE games_new RENAME TO games")
             db.commit()
         except Exception:
             db.rollback()
@@ -272,8 +260,8 @@ class AppStorage:
             raise ValueError("Tên nút không được để trống")
         if not 1 <= opcode <= 89:
             raise ValueError("Opcode action phải từ 1 đến 89")
-        if not 1000 <= timeout_ms <= 120000:
-            raise ValueError("Timeout phải từ 1 đến 120 giây")
+        if not 1000 <= timeout_ms <= MAX_ACTION_TIMEOUT_MS:
+            raise ValueError(f"Timeout phải từ 1 đến {MAX_ACTION_TIMEOUT_MS // 1000} giây")
         with self._lock, self._connect() as db:
             cursor = db.execute(
                 """

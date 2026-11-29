@@ -83,6 +83,7 @@ def run_master(payload, fragment_gap_ms=10):
                                ("GREEN", "BLUE", "YELLOW", "RED", "WHITE", "NONE")})
     namespace = {
         "HUB_ID": 0, "TEAM_ID": 2026, "RADIO_CHANNEL": 40, "MOTOR_PORTS": (), "VERSION": core.VERSION,
+        "MAX_ACTION_TIMEOUT_MS": core.MAX_ACTION_TIMEOUT_MS,
         "SCENES": {}, "Color": colors, "PrimeHub": lambda: hub,
         "StopWatch": lambda: SimpleNamespace(time=lambda: now), "wait": wait,
         "BLERadio": lambda **kwargs: SimpleNamespace(
@@ -119,6 +120,7 @@ def test_fragmented_hello_ping_and_stop_use_bytearray_without_decode():
     assert ready["hostInputLease"] == 1
     assert ready["masterBuild"] == "spike-master-input-lease-1-speaker-stop-1-per-hub-motor-1"
     assert ready["speakerStop"] == 1
+    assert ready["maxActionMs"] == 600000
     assert ready["perHubMotor"] == 1
     assert ready["helloInputCount"] == len(host_line("HELLO", expected=[], team=2026, channel=40, note="não chính"))
 

@@ -167,11 +167,17 @@ try {
   const samples = 8000 * 2, wav = Buffer.alloc(44 + samples * 2);
   wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16);
   wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(samples * 2, 40);
-  const fishingConfig = await context.request.put(base + "/api/admin/games/4", {
-    headers: { "X-CSRF-Token": csrf },
-    data: { opcode: 15, runLabel: "Diễn Đánh cá", enabled: true, timeoutMs: 30000 },
-  });
-  assert.ok(fishingConfig.ok());
+  await page.goto(base + "/admin");
+  const fishing = page.locator('.game-card[data-id="4"]');
+  const fishingTimeout = fishing.getByRole("spinbutton", { name: "Timeout DONE (giây)" });
+  await fishingTimeout.waitFor();
+  assert.equal(await fishingTimeout.getAttribute("max"), "600");
+  await fishing.locator(".opcode-input").fill("15");
+  await fishing.locator(".run-label").fill("Diễn Đánh cá");
+  await fishingTimeout.fill("600");
+  const savedFishing = page.waitForResponse(res => res.url().endsWith("/api/admin/games/4") && res.request().method() === "PUT");
+  await fishing.locator(".save-game").click();
+  assert.equal((await (await savedFishing).json()).game.timeoutMs, 600000);
   const audioUpload = await context.request.post(base + "/api/admin/games/4/audio", { headers: { "X-CSRF-Token": csrf }, multipart: { audio: { name: "qa.wav", mimeType: "audio/wav", buffer: wav } } });
   assert.ok(audioUpload.ok());
   await page.goto(base + "/");
@@ -208,6 +214,7 @@ try {
   const events = await page.locator(".log-table tbody tr").evaluateAll((rows) => rows.map((r) => ({ direction: r.children[1].textContent, event: r.children[2].textContent, detail: r.children[3].textContent })));
   const run = JSON.parse(events.find((e) => e.direction === "TX" && e.event === "RUN").detail);
   assert.equal(run.op, 15);
+  assert.equal(run.ms, 600000);
   assert.deepEqual(run.targets, [1]);
   const ackIndex = events.findIndex((e) => e.direction === "RX" && e.event === "ACK");
   const audioIndex = events.findIndex((e) => e.event === "audio-start"); assert.ok(ackIndex >= 0 && audioIndex > ackIndex);

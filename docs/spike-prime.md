@@ -65,7 +65,7 @@ Web chạy chương trình đã lưu ở slot đang chọn, không nạp file .p
 7. Thử góc `-45°` để quay ngược. Đây là góc tương đối tính từ vị trí hiện tại, không phải góc tuyệt đối.
 8. Thử dừng khẩn khi đang quay. Web phải nhận xác nhận dừng; quan sát motor thật đã dừng.
 
-Chỉ chọn cổng motor khi tải chương trình, không chọn cổng cảm biến. Motor khai báo nhưng không cắm được xem là không sẵn sàng. Bộ thử giới hạn tốc độ 30–600 °/s, góc khác 0 trong khoảng ±720°, thời hạn tối đa 120 giây. Các mức này vẫn cần điều chỉnh phù hợp cơ cấu; không tự xác định giới hạn hành trình cho bạn.
+Chỉ chọn cổng motor khi tải chương trình, không chọn cổng cảm biến. Motor khai báo nhưng không cắm được xem là không sẵn sàng. Bộ thử giới hạn tốc độ 30–600 °/s, góc khác 0 trong khoảng ±720°, thời hạn tối đa 600 giây với web và file hub đã cập nhật. Các mức này vẫn cần điều chỉnh phù hợp cơ cấu; không tự xác định giới hạn hành trình cho bạn.
 
 ### Chạy chung não chính D và não phụ B
 

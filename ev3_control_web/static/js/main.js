@@ -316,7 +316,7 @@ function openSettings() {
     const timeoutInput = document.createElement("input");
     timeoutInput.type = "number";
     timeoutInput.min = "1";
-    timeoutInput.max = "120";
+    timeoutInput.max = "600";
     timeoutInput.value = String(Math.round(button.timeoutMs / 1000));
     timeoutInput.setAttribute("aria-label", `Timeout nút opcode ${button.opcode}`);
     timeoutLabel.append(timeoutInput, " s");

@@ -2,6 +2,8 @@ const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type
 export const SPIKE_PROTOCOL = 1;
 // Pybricks firmware has no long integers; uint32 wire slots use only 30 bits.
 export const SPIKE_MAX_WIRE_ID = 1073741823;
+export const SPIKE_MAX_ACTION_MS = 600000;
+const LEGACY_MAX_ACTION_MS = 120000;
 
 export function validateTargets(targets) {
   if (!Array.isArray(targets) || !targets.length || targets.length > 9 || new Set(targets).size !== targets.length ||
@@ -123,7 +125,11 @@ export class SpikeController extends EventTarget {
     if (!this.actionEnabled) throw new Error("Hệ thống chưa sẵn sàng.");
     validateTargets(targets);
     if (!Number.isInteger(opcode) || !((opcode >= 1 && opcode <= 89) || [101, 102, 103].includes(opcode))) throw new Error("Mã cảnh không hợp lệ.");
-    if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > 120000) throw new Error("Thời hạn phải từ 1 đến 120 giây.");
+    if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > SPIKE_MAX_ACTION_MS) throw new Error("Thời hạn phải từ 1 đến 600 giây.");
+    const hubMax = this.masterInfo?.maxActionMs ?? LEGACY_MAX_ACTION_MS;
+    if (timeoutMs > hubMax) {
+      throw new Error(`Bộ chương trình hub hiện chỉ hỗ trợ ${hubMax / 1000} giây. Nạp lại file mới cho các hub tham gia rồi kết nối lại.`);
+    }
     if (!Number.isInteger(port) || port < 0 || port > 5 || !Number.isInteger(speed) || speed < 30 || speed > 600 || !Number.isInteger(angle) || !angle || Math.abs(angle) > 720) throw new Error("Thông số motor không hợp lệ.");
     const missing = targets.filter((id) => !this.nodes.some((node) => node.id === id && node.online));
     if (missing.length) throw new Error(`Não chưa trực tuyến: ${missing.join(", ")}`);
@@ -166,13 +172,17 @@ export class SpikeController extends EventTarget {
     if (message.t === "ACK" && pending.type === "RUN" && !pending.ack) {
       pending.ack = true;
       clearTimeout(pending.timer);
-      pending.timer = setTimeout(() => this.fail(new Error("Quá hạn DONE cho RUN. Hệ thống đã khóa lệnh.")), pending.timeoutMs);
+      pending.timer = setTimeout(() => this.fail(new Error(`Quá hạn DONE cho RUN sau ${pending.timeoutMs / 1000} giây. Hệ thống đã khóa lệnh.`)), pending.timeoutMs);
       this.setState("running", `Các não đã chuẩn bị; đang chạy “${this.label}”…`);
       emit(this, "ack", { type: "action", sequenceId: message.q });
     }
     if (message.t !== pending.response) return;
     if (pending.type === "HELLO") {
-      this.masterInfo = { inputLease: message.hostInputLease === 1, stdinFlow: message.stdinFlow === 1, speakerStop: message.speakerStop === 1, perHubMotor: message.perHubMotor === 1, build: message.masterBuild || null };
+      const maxActionMs = Number.isInteger(message.maxActionMs) && message.maxActionMs >= 1000
+        ? Math.min(message.maxActionMs, SPIKE_MAX_ACTION_MS) : LEGACY_MAX_ACTION_MS;
+      this.masterInfo = { inputLease: message.hostInputLease === 1, stdinFlow: message.stdinFlow === 1,
+        speakerStop: message.speakerStop === 1, perHubMotor: message.perHubMotor === 1,
+        build: message.masterBuild || null, maxActionMs };
       if (this.transport.requiresInputLease && (!this.masterInfo.inputLease || !this.masterInfo.stdinFlow)) {
         this.fail(new Error(`Hub đang chạy master cũ, chưa có bản sửa watchdog. Ngắt web, nạp và chạy file master mới bằng Pybricks Code ở slot ${this.transport.hubStatus?.selectedSlot ?? "đang chọn"}, ngắt Pybricks Code rồi kết nối lại.`));
         return;

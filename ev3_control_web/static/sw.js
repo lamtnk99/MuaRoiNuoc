@@ -1,14 +1,14 @@
-const CACHE = "hon-roi-client-survey2-v2-5-2";
+const CACHE = "hon-roi-client-survey2-v2-5-3";
 const SHELL = [
   "/", "/manifest.webmanifest", "/static/favicon.svg",
-  "/static/css/heritage-control.css?v=2.5.2-survey2", "/static/fonts/fonts.css",
+  "/static/css/heritage-control.css?v=2.5.3-survey2", "/static/fonts/fonts.css",
   "/static/fonts/be-vietnam-pro.ttf",
   "/static/fonts/newsreader-vietnamese.woff2", "/static/fonts/newsreader-latin-ext.woff2", "/static/fonts/newsreader-latin.woff2",
   "/static/fonts/newsreader-italic-vietnamese.woff2", "/static/fonts/newsreader-italic-latin-ext.woff2", "/static/fonts/newsreader-italic-latin.woff2",
-  "/static/js/heritage-main.js?v=2.5.2-survey2",
+  "/static/js/heritage-main.js?v=2.5.3-survey2",
   "/static/js/robot-config.js?v=robot-1", "/static/js/robot-admin.js?v=robot-2",
-  "/static/css/spike.css?v=2.5.2-admin2", "/static/js/spike-main.js?v=spike-12",
-  "/static/js/spike-controller.js?v=spike-11", "/static/js/spike-transport.js?v=spike-11", "/static/js/spike-simulator.js?v=spike-11",
+  "/static/css/spike.css?v=2.5.3-admin2", "/static/js/spike-main.js?v=spike-13",
+  "/static/js/spike-controller.js?v=spike-13", "/static/js/spike-transport.js?v=spike-11", "/static/js/spike-simulator.js?v=spike-13",
   "/static/js/audio.js",
   "/static/js/performance.js",
   "/static/js/controller.js", "/static/js/logger.js", "/static/js/protocol.js",

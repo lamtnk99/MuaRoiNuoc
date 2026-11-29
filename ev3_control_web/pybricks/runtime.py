@@ -259,6 +259,7 @@ def run_hub():
                         message["masterBuild"] = "spike-master-input-lease-1-speaker-stop-1-per-hub-motor-1"
                         message["speakerStop"] = 1
                         message["perHubMotor"] = 1
+                        message["maxActionMs"] = MAX_ACTION_TIMEOUT_MS
                         message["inputCount"] = input_count
                         message["helloInputCount"] = hello_count
                     host_output.push(message)

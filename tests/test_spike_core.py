@@ -79,9 +79,11 @@ class Network:
 
 
 def test_packets_fit_broadcast_and_reject_other_team():
-    packet = c.command_bytes(2026, c.MAX_WIRE_ID, c.MAX_WIRE_ID, 255, c.GO, 511, 103, 5, 600, -720, 120000)
+    packet = c.command_bytes(2026, c.MAX_WIRE_ID, c.MAX_WIRE_ID, 255, c.GO, 511, 103, 5, 600, -720, 600000)
     assert len(packet) + 1 <= 26
-    assert c.read_command(packet, 2026)["ms"] == 120000
+    assert c.read_command(packet, 2026)["ms"] == 600000
+    assert c.valid_action(103, 5, 600, -720, 600000)
+    assert not c.valid_action(103, 5, 600, -720, 600001)
     assert c.read_command(packet, 2027) is None
     status = c.status_bytes(8, 2026, 9, 10, 1, c.RUNNING, 0, 63)
     assert len(status) + 1 <= 26

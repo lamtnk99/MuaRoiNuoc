@@ -20,7 +20,7 @@ export class SpikeSimulator extends EventTarget {
       this.later(() => {
         this.status(message, []);
         const missing = this.expected.filter((id) => this.options.missing.includes(id));
-        this.reply(message, missing.length ? "ERROR" : "READY", { message: `Não chưa trực tuyến: ${missing.join(", ")}`, stdinFlow: 1, hostInputLease: 1, perHubMotor: 1, masterBuild: "simulator-per-hub-motor-1" });
+        this.reply(message, missing.length ? "ERROR" : "READY", { message: `Não chưa trực tuyến: ${missing.join(", ")}`, stdinFlow: 1, hostInputLease: 1, perHubMotor: 1, maxActionMs: 600000, masterBuild: "simulator-per-hub-motor-1" });
       }, this.options.prepareMs);
     } else if (message.t === "PING") {
       if (!this.options.dropPong) this.reply(message, "PONG");

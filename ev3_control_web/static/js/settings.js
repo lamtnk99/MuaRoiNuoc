@@ -12,7 +12,7 @@ function cleanColor(value, fallback) {
 
 function cleanTimeout(value, fallback = 30000) {
   const timeout = Math.round(Number(value));
-  return Number.isFinite(timeout) && timeout >= 1000 && timeout <= 120000 ? timeout : fallback;
+  return Number.isFinite(timeout) && timeout >= 1000 && timeout <= 600000 ? timeout : fallback;
 }
 
 export function validateSettings(candidate, defaults) {

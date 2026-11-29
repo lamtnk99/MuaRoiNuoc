@@ -8,6 +8,31 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const logger = { add() {} };
 const action = { opcode: 102, targets: [0, 1], timeoutMs: 1000 };
 
+test("SPIKE sends the 600 second timeout only after the hub advertises support", async () => {
+  const ctl = controller(), transport = simulator(), commands = [];
+  const send = transport.send.bind(transport), reply = transport.reply.bind(transport);
+  transport.send = (message) => { commands.push(message); return send(message); };
+  let legacy = true;
+  transport.reply = (request, type, fields) => {
+    if (legacy && type === "READY") delete fields.maxActionMs;
+    reply(request, type, fields);
+  };
+  try {
+    await connectReady(ctl, transport, { expected: [1] });
+    assert.throws(() => ctl.sendAction({ ...action, timeoutMs: 180000 }), /120 giây.*Nạp lại/);
+    assert.equal(commands.filter((message) => message.t === "RUN").length, 0);
+    await ctl.sendAction({ ...action, timeoutMs: 120000 });
+    await ctl.disconnect();
+
+    legacy = false;
+    await connectReady(ctl, transport, { expected: [1] });
+    assert.throws(() => ctl.sendAction({ ...action, timeoutMs: 600001 }), /600 giây/);
+    await ctl.sendAction({ ...action, timeoutMs: 600000 });
+    assert.deepEqual(commands.filter((message) => message.t === "RUN").map((message) => message.ms),
+      [120000, 600000]);
+  } finally { await ctl.disconnect(); }
+});
+
 test("SPIKE sends one grouped motor RUN with D on master and B on satellite", async () => {
   const ctl = controller(), transport = simulator(), messages = [];
   const send = transport.send.bind(transport);

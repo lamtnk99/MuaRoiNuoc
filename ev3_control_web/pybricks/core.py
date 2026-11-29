@@ -19,6 +19,7 @@ HOST_LEASE_MS = 1800
 HOST_FRAME_MS = 5000
 PEER_MS = 1400
 PREPARE_MS = 3000
+MAX_ACTION_TIMEOUT_MS = 600000
 
 
 def command_bytes(team, session, seq, tick, kind, mask=0, op=0, port=0, speed=120, angle=45, ms=30000):
@@ -65,7 +66,7 @@ def read_status(data, team, hub_id):
 
 def valid_action(op, port, speed, angle, ms):
     return ((1 <= op <= 89 or op in (101, 102, 103)) and 0 <= port <= 5 and
-            30 <= speed <= 600 and 0 < abs(angle) <= 720 and 1000 <= ms <= 120000)
+            30 <= speed <= 600 and 0 < abs(angle) <= 720 and 1000 <= ms <= MAX_ACTION_TIMEOUT_MS)
 
 
 class Satellite:

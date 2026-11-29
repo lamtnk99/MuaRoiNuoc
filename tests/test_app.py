@@ -38,7 +38,7 @@ def test_health_and_default_protocol_schema() -> None:
     client = TestClient(app)
     assert client.get("/api/health").json() == {
         "status": "ok",
-        "appVersion": "2.5.2",
+        "appVersion": "2.5.3",
         "protocolVersion": "1",
     }
     payload = client.get("/api/default-config").json()
@@ -93,7 +93,7 @@ def test_spike_page_has_operator_tools_and_all_assets(authenticated_client: tupl
     assert 'id="test-motor"' in response.text and 'id="stop"' in response.text
     assert 'id="prepare-master" disabled' in response.text
     assert 'id="master-version"' in response.text
-    assert '/static/js/spike-main.js?v=spike-12' in response.text
+    assert '/static/js/spike-main.js?v=spike-13' in response.text
     assert "SCENES" in response.text
     assert 'id="tab-spike"' in response.text and 'id="tab-ev3"' in response.text
     assert 'id="game-targets"' in response.text
@@ -162,16 +162,17 @@ def test_opcode_rejects_values_outside_action_range(
     assert response.status_code == 422
 
 
-def test_storage_migrates_v21_locked_opcode_schema(tmp_path: Path) -> None:
+@pytest.mark.parametrize("opcode_rule", ["UNIQUE CHECK(opcode = id)", "CHECK(opcode BETWEEN 1 AND 89)"])
+def test_storage_migrates_old_games_schema(tmp_path: Path, opcode_rule: str) -> None:
     from ev3_control_web.storage import AppStorage
 
     db_path = tmp_path / "ev3-control.sqlite3"
     with sqlite3.connect(db_path) as db:
         db.execute(
-            """
+            f"""
             CREATE TABLE games (
                 id INTEGER PRIMARY KEY CHECK(id BETWEEN 1 AND 8),
-                opcode INTEGER NOT NULL UNIQUE CHECK(opcode = id),
+                opcode INTEGER NOT NULL {opcode_rule},
                 name TEXT NOT NULL,
                 run_label TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
@@ -204,12 +205,33 @@ def test_storage_migrates_v21_locked_opcode_schema(tmp_path: Path) -> None:
         )
 
     migrated = AppStorage(tmp_path)
-    migrated.update_game(1, opcode=2, run_label="Dùng action 2", enabled=True, timeout_ms=30000)
+    assert migrated.get_game(1)["timeoutMs"] == 30000
+    migrated.update_game(1, opcode=2, run_label="Dùng action 2", enabled=True, timeout_ms=600000)
     games = migrated.runtime_games()
     assert games[0]["opcode"] == games[1]["opcode"] == 2
+    assert games[0]["timeoutMs"] == 600000
     assert games[0]["audio"]["id"] == "old-audio"
+    assert AppStorage(tmp_path).get_game(1) == games[0]
     with sqlite3.connect(db_path) as db:
         assert db.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_admin_can_save_long_scene_timeout(authenticated_client) -> None:
+    client, csrf = authenticated_client
+    path = "/api/admin/games/4"
+    headers = {"X-CSRF-Token": csrf}
+    response = client.get("/api/admin/games").json()
+    assert response["maxActionTimeoutMs"] == 600000
+    original = next(game for game in response["games"] if game["id"] == 4)
+    body = {key: original[key] for key in ("opcode", "runLabel", "enabled", "timeoutMs")}
+    try:
+        for timeout in (180000, 600000):
+            assert client.put(path, headers=headers, json={**body, "timeoutMs": timeout}).status_code == 200
+            assert client.get("/api/runtime-config").json()["games"][3]["timeoutMs"] == timeout
+        assert client.put(path, headers=headers, json={**body, "timeoutMs": 601000}).status_code == 422
+        assert client.get("/api/runtime-config").json()["games"][3]["timeoutMs"] == 600000
+    finally:
+        client.put(path, headers=headers, json=body).raise_for_status()
 
 
 def test_audio_upload_serve_and_delete(authenticated_client: tuple[TestClient, str]) -> None:
