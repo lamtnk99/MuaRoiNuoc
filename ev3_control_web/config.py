@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from copy import deepcopy
 
-APP_VERSION = "2.3.2"
+from . import __version__
+
+APP_VERSION = __version__
 PROTOCOL_VERSION = "1"
 
 DEFAULT_CONFIG: dict = {

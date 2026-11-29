@@ -1,11 +1,14 @@
-const CACHE = "hon-roi-ev3-v2-3-2";
+const CACHE = "hon-roi-client-survey2";
 const SHELL = [
   "/", "/manifest.webmanifest", "/static/favicon.svg",
-  "/static/css/heritage-control.css", "/static/fonts/fonts.css",
+  "/static/css/heritage-control.css?v=2.5.1-survey2", "/static/fonts/fonts.css",
   "/static/fonts/be-vietnam-pro.ttf",
   "/static/fonts/newsreader-vietnamese.woff2", "/static/fonts/newsreader-latin-ext.woff2", "/static/fonts/newsreader-latin.woff2",
   "/static/fonts/newsreader-italic-vietnamese.woff2", "/static/fonts/newsreader-italic-latin-ext.woff2", "/static/fonts/newsreader-italic-latin.woff2",
-  "/static/js/heritage-main.js",
+  "/static/js/heritage-main.js?v=2.5.1-survey2",
+  "/static/js/robot-config.js?v=robot-1", "/static/js/robot-admin.js?v=robot-2",
+  "/static/css/spike.css?v=2.5.1-admin2", "/static/js/spike-main.js?v=spike-12",
+  "/static/js/spike-controller.js?v=spike-11", "/static/js/spike-transport.js?v=spike-11", "/static/js/spike-simulator.js?v=spike-11",
   "/static/js/audio.js",
   "/static/js/performance.js",
   "/static/js/controller.js", "/static/js/logger.js", "/static/js/protocol.js",
@@ -17,7 +20,7 @@ self.addEventListener("install", (event) => {
 });
 
 self.addEventListener("activate", (event) => {
-  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
+  event.waitUntil(caches.keys().then((keys) => Promise.all(keys.filter((key) => key.startsWith("hon-roi-") && key !== CACHE).map((key) => caches.delete(key)))).then(() => self.clients.claim()));
 });
 
 async function networkFirst(request) {
@@ -58,7 +61,7 @@ self.addEventListener("fetch", (event) => {
   if (request.method !== "GET") return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname === "/api/runtime-config" || request.mode === "navigate") {
+  if (url.pathname === "/api/runtime-config" || request.mode === "navigate" || (url.pathname.startsWith("/static/js/spike-") || url.pathname.startsWith("/static/js/robot-") || url.pathname === "/static/js/heritage-main.js")) {
     event.respondWith(networkFirst(request));
   } else if (url.pathname.startsWith("/static/") || url.pathname.startsWith("/media/audio/")) {
     event.respondWith(cacheFirst(request));

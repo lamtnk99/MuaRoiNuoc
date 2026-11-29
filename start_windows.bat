@@ -16,18 +16,14 @@ if errorlevel 1 (
 )
 
 for /f "delims=" %%V in ('".venv\Scripts\python.exe" -c "import ev3_control_web; print(ev3_control_web.__version__)"') do set "APP_VERSION=%%V"
-echo [Hon Roi] Khoi dong ban %APP_VERSION% tai http://127.0.0.1:8000
-if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" (
-  start "" "%ProgramFiles%\Google\Chrome\Application\chrome.exe" "http://127.0.0.1:8000"
-) else if exist "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" (
-  start "" "%ProgramFiles(x86)%\Google\Chrome\Application\chrome.exe" "http://127.0.0.1:8000"
-) else if exist "%LocalAppData%\Google\Chrome\Application\chrome.exe" (
-  start "" "%LocalAppData%\Google\Chrome\Application\chrome.exe" "http://127.0.0.1:8000"
-) else (
-  echo [Hon Roi] Khong tim thay Chrome; mo bang trinh duyet mac dinh.
-  start "" "http://127.0.0.1:8000"
-)
-".venv\Scripts\python.exe" -m ev3_control_web
+set "APP_PORT="
+for /f "delims=" %%P in ('".venv\Scripts\python.exe" tools\select_local_port.py') do set "APP_PORT=%%P"
+if not defined APP_PORT goto :error
+set "APP_PATH=/"
+rem SPIKE now runs from the main performance page; configure it in /admin/robots.
+set "APP_URL=http://127.0.0.1:%APP_PORT%%APP_PATH%"
+echo [Hon Roi] Khoi dong ban %APP_VERSION% tai %APP_URL%
+".venv\Scripts\python.exe" -m ev3_control_web --port %APP_PORT% --page %APP_PATH% --open
 goto :eof
 
 :error

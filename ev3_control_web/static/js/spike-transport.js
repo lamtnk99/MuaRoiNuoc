@@ -1,0 +1,282 @@
+export const PYBRICKS_SERVICE = "c5f50001-8280-46da-89f4-6d8051e4aeef";
+export const PYBRICKS_COMMAND = "c5f50002-8280-46da-89f4-6d8051e4aeef";
+export const PYBRICKS_CAPABILITIES = "c5f50003-8280-46da-89f4-6d8051e4aeef";
+const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type, { detail }));
+const STDIN_PACKET_BYTES = 20;
+const STDIN_GAP_MS = 20;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Pybricks profile >= 1.3: command 6 writes stdin; event 1 carries stdout.
+export class SpikeTransport extends EventTarget {
+  constructor({ statusTimeoutMs = 3000, inputTimeoutMs = 1200 } = {}) {
+    super();
+    this.connected = false;
+    this.requiresInputLease = true;
+    this.device = null;
+    this.characteristic = null;
+    this.maxWrite = 20;
+    this.hubMaxWrite = null;
+    this.hubRunning = null;
+    this.hubStatus = null;
+    this.statusTimeoutMs = statusTimeoutMs;
+    this.gattProperties = null;
+    this.inputTimeoutMs = inputTimeoutMs;
+    this.sentBytes = 0;
+    this.helloEndCount = null;
+    this.helloSession = null;
+    this.stdinFlow = false;
+    this.flowSession = null;
+    this.inputBase = 0;
+    this.hubInputCount = 0;
+    this.lastInput = null;
+    this.queue = [];
+    this.priority = [];
+    this.draining = false;
+    this.decoder = new TextDecoder();
+    this.buffer = "";
+    this.onNotification = (event) => this.receive(event.target.value);
+    this.onDisconnect = () => this.closed("SPIKE đã mất kết nối Bluetooth");
+  }
+
+  async connect() {
+    if (!globalThis.isSecureContext) throw new Error("Kết nối SPIKE cần localhost hoặc HTTPS.");
+    if (!globalThis.navigator?.bluetooth) throw new Error("Hãy dùng Chrome/Edge hỗ trợ Web Bluetooth trên máy vận hành.");
+    // requestDevice must run directly from the user's click, before another await.
+    this.device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [PYBRICKS_SERVICE] }], optionalServices: ["device_information"],
+    });
+    this.device.addEventListener("gattserverdisconnected", this.onDisconnect);
+    try {
+      const server = await this.device.gatt.connect();
+      const info = await server.getPrimaryService("device_information");
+      const version = await (await info.getCharacteristic("software_revision_string")).readValue();
+      this.profile = new TextDecoder().decode(version);
+      const parts = this.profile.split(".").map(Number);
+      if (!Number.isInteger(parts[0]) || parts[0] < 1 || (parts[0] === 1 && parts[1] < 3)) {
+        throw new Error(`Pybricks profile ${this.profile} quá cũ. Cài Pybricks 4.0 stable và nạp bộ chương trình mới.`);
+      }
+      const firmware = await (await info.getCharacteristic("firmware_revision_string")).readValue();
+      this.firmware = new TextDecoder().decode(firmware);
+      const service = await server.getPrimaryService(PYBRICKS_SERVICE);
+      const caps = await (await service.getCharacteristic(PYBRICKS_CAPABILITIES)).readValue();
+      this.hubMaxWrite = caps.getUint16(0, true);
+      // Capabilities describe the ATT packet, NOT free stdin space. Prime has
+      // a 64-byte ring buffer (63 usable). A large MTU must not enlarge stdin
+      // writes. Small paced packets also avoid unsupported GATT long writes.
+      this.maxWrite = Math.min(STDIN_PACKET_BYTES, this.hubMaxWrite);
+      if (this.maxWrite < 2) throw new Error("Hub báo kích thước gói không hợp lệ.");
+      this.characteristic = await service.getCharacteristic(PYBRICKS_COMMAND);
+      const properties = this.characteristic.properties;
+      this.gattProperties = { write: properties.write, notify: properties.notify,
+        writeWithoutResponse: properties.writeWithoutResponse };
+      if (!properties.write || !properties.notify) throw new Error("Characteristic Pybricks không hỗ trợ write/notify. Xóa thiết bị Bluetooth đã ghép trong Windows, tắt/bật hub rồi chọn lại.");
+      this.characteristic.addEventListener("characteristicvaluechanged", this.onNotification);
+      await this.characteristic.startNotifications();
+      // startNotifications() acknowledges subscription, not delivery of the
+      // first firmware status. Wait for it before writing the first HELLO.
+      await this.waitForHubStatus();
+      if (!this.device.gatt.connected) throw new Error("Hub đã ngắt trong lúc kết nối.");
+      this.connected = true;
+      emit(this, "connect", { name: this.device.name, ...this.getDiagnostics() });
+    } catch (error) {
+      await this.disconnect();
+      throw error;
+    }
+  }
+
+  waitForHubStatus() {
+    if (this.hubRunning !== null) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const device = this.device;
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.removeEventListener("hubstatus", status);
+        device.removeEventListener("gattserverdisconnected", disconnected);
+      };
+      const status = () => { cleanup(); resolve(); };
+      const disconnected = () => { cleanup(); reject(new Error("Hub đã ngắt trước khi gửi trạng thái Bluetooth.")); };
+      const timer = setTimeout(() => {
+        cleanup();
+        reject(new Error("Không nhận được trạng thái hub qua Bluetooth sau 3 giây; chưa gửi HELLO. Đóng các tab Pybricks Code, tắt/bật hub, chạy master rồi kết nối lại."));
+      }, this.statusTimeoutMs);
+      this.addEventListener("hubstatus", status);
+      device.addEventListener("gattserverdisconnected", disconnected);
+    });
+  }
+
+  async startProgram() {
+    if (!this.connected || !this.characteristic) throw new Error("Kết nối Bluetooth trước khi chạy master.");
+    if (this.hubRunning === true) return;
+    if (this.draining || this.queue.length || this.priority.length) throw new Error("Chờ gửi dữ liệu xong trước khi chạy master.");
+    const slot = this.hubStatus?.selectedSlot;
+    const packet = slot === null || slot === undefined ? new Uint8Array([1]) : new Uint8Array([1, slot]);
+    emit(this, "log", { direction: "TX", event: "START_PROGRAM", message: `Khởi động chương trình đã nạp${slot === null || slot === undefined ? "" : ` ở slot ${slot}`}.` });
+    await this.characteristic.writeValueWithResponse(packet);
+    if (!this.connected) throw new Error("Bluetooth đã ngắt khi khởi động master.");
+    if (this.hubRunning !== true) {
+      await new Promise((resolve, reject) => {
+        const cleanup = () => { clearTimeout(timer); this.removeEventListener("hubstatus", status); this.removeEventListener("disconnect", disconnected); };
+        const status = () => { if (this.hubRunning) { cleanup(); resolve(); } };
+        const disconnected = () => { cleanup(); reject(new Error("Bluetooth đã ngắt khi khởi động master.")); };
+        const timer = setTimeout(() => { cleanup(); reject(new Error("Hub chưa báo chương trình chạy. Kiểm tra file đã nạp và slot đang chọn; có thể chạy bằng nút hub rồi bấm Nhận READY.")); }, 5000);
+        this.addEventListener("hubstatus", status); this.addEventListener("disconnect", disconnected);
+      });
+    }
+    // Firmware marks running before Python hardware initialization has finished.
+    await pause(300);
+  }
+
+  receive(value) {
+    const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    if (bytes[0] === 0 && bytes.length >= 5) {
+      const flags = value.getUint32(1, true);
+      this.hubRunning = Boolean(flags & (1 << 6));
+      this.hubStatus = { running: this.hubRunning, flags,
+        programId: bytes.length >= 6 ? bytes[5] : null,
+        selectedSlot: bytes.length >= 7 ? bytes[6] : null,
+        batteryLow: Boolean(flags & 3) };
+      emit(this, "log", { direction: "STATE", event: "HUB_STATUS", message: JSON.stringify(this.hubStatus) });
+      emit(this, "hubstatus", this.hubStatus);
+      return;
+    }
+    if (bytes[0] !== 1) return;
+    this.buffer += this.decoder.decode(bytes.subarray(1), { stream: true });
+    if (this.buffer.length > 8192) { this.buffer = ""; emit(this, "error", { error: new Error("Phản hồi SPIKE quá dài") }); return; }
+    let index;
+    while ((index = this.buffer.indexOf("\n")) >= 0) {
+      const line = this.buffer.slice(0, index).trim();
+      this.buffer = this.buffer.slice(index + 1);
+      if (!line) continue;
+      // User print/debug output is allowed; protocol messages have a fixed prefix.
+      if (!line.startsWith("@HR ")) { emit(this, "log", { message: line }); continue; }
+      try {
+        const message = JSON.parse(line.slice(4));
+        if (message.v === 1 && message.t === "INPUT" && Number.isInteger(message.n) && message.n >= 0 && message.n <= 65535) {
+          this.lastInput = message;
+          if (this.stdinFlow && message.s === this.flowSession) {
+            const advance = (message.n - this.hubInputCount) & 65535;
+            if (advance > 0 && advance < 32768) {
+              this.hubInputCount = message.n;
+              emit(this, "inputcredit", { session: message.s, count: message.n });
+            }
+          }
+          continue;
+        }
+        if (message.v === 1 && message.t === "READY" && message.s === this.helloSession && message.stdinFlow === 1 && this.helloEndCount !== null &&
+          [message.inputCount, message.helloInputCount].every((n) => Number.isInteger(n) && n >= 0 && n <= 65535)) {
+          this.stdinFlow = true;
+          this.flowSession = message.s;
+          this.inputBase = (message.helloInputCount - this.helloEndCount) & 65535;
+          this.hubInputCount = this.lastInput?.s === message.s ? this.lastInput.n : message.inputCount;
+          emit(this, "inputcredit", { session: message.s, count: this.hubInputCount });
+          emit(this, "log", { direction: "STATE", event: "STDIN_FLOW", message: "Hub xác nhận từng gói stdin; web chờ hub đọc xong trước khi gửi tiếp." });
+        }
+        emit(this, "message", message);
+      }
+      catch { emit(this, "error", { error: new Error("Phản hồi JSON của SPIKE không hợp lệ") }); }
+    }
+  }
+
+  send(message, { priority = false } = {}) {
+    if (!this.connected) return Promise.reject(new Error("SPIKE chưa kết nối"));
+    const bytes = new TextEncoder().encode(`${JSON.stringify(message)}\n`);
+    if (bytes.length > 512) return Promise.reject(new Error("Lệnh SPIKE quá dài"));
+    return new Promise((resolve, reject) => {
+      (priority ? this.priority : this.queue).push({ type: message.t, session: message.s, bytes, resolve, reject });
+      this.drain();
+    });
+  }
+
+  clearNormalQueue(reason = "Hủy bởi STOP_ALL") {
+    for (const item of this.queue.splice(0)) item.reject(new Error(reason));
+  }
+
+  waitForInput(expected) {
+    // The counter wraps at 16 bits; at most one 19-byte fragment is outstanding.
+    const consumed = () => ((this.hubInputCount - expected) & 65535) < 32768;
+    if (consumed()) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        this.removeEventListener("inputcredit", credit);
+        this.removeEventListener("disconnect", disconnected);
+      };
+      const credit = () => { if (consumed()) { cleanup(); resolve(); } };
+      const disconnected = () => { cleanup(); reject(new Error("SPIKE đã ngắt khi chờ hub đọc stdin.")); };
+      const timer = setTimeout(() => {
+        cleanup(); reject(new Error("Hub chưa xác nhận đọc gói stdin; đã dừng gửi để tránh đầy bộ đệm."));
+      }, this.inputTimeoutMs);
+      this.addEventListener("inputcredit", credit);
+      this.addEventListener("disconnect", disconnected);
+    });
+  }
+
+  async drain() {
+    if (this.draining) return;
+    this.draining = true;
+    try {
+      while (this.connected && (this.priority.length || this.queue.length)) {
+        const item = this.priority.shift() ?? this.queue.shift();
+        let offset = 0, packetSize = 0;
+        try {
+          if (item.type === "HELLO") {
+            this.helloEndCount = (this.sentBytes + item.bytes.length) & 65535;
+            this.helloSession = item.session;
+            this.stdinFlow = false; this.flowSession = null; this.lastInput = null;
+          }
+          // Finish a complete JSON line before the next priority command.
+          const payloadSize = Math.min(STDIN_PACKET_BYTES, this.maxWrite) - 1;
+          if (payloadSize < 1) throw new Error("Kích thước gói stdin không hợp lệ");
+          for (; offset < item.bytes.length; offset += payloadSize) {
+            if (!this.connected || !this.characteristic) throw new Error("SPIKE đã ngắt trước khi ghi xong lệnh");
+            const chunk = item.bytes.subarray(offset, offset + payloadSize);
+            const packet = new Uint8Array(chunk.length + 1);
+            packet[0] = 6; packet.set(chunk, 1);
+            packetSize = packet.length;
+            if (item.type !== "PING") emit(this, "log", { direction: "TX", event: "GATT_WRITE", message: `${item.type}: gói ${packetSize} byte, vị trí ${offset}/${item.bytes.length}; hub cho phép ${this.hubMaxWrite ?? this.maxWrite} byte GATT.` });
+            // Notifications may arrive before the GATT Promise resolves.
+            // A rejected write ends the whole connection without retrying it.
+            this.sentBytes = (this.sentBytes + chunk.length) & 65535;
+            await this.characteristic.writeValueWithResponse(packet);
+            if (this.stdinFlow) await this.waitForInput((this.inputBase + this.sentBytes) & 65535);
+            // Give the hub's 10ms safety/input loop time to drain stdin. Also
+            // pace across JSON-line boundaries, including queued heartbeats.
+            await pause(STDIN_GAP_MS);
+          }
+          item.resolve();
+        } catch (error) {
+          const failure = new Error(`Lỗi ghi ${item.type} qua Bluetooth (${packetSize} byte, vị trí ${offset}/${item.bytes.length}, chương trình ${this.hubRunning === null ? "chưa rõ" : this.hubRunning ? "đang chạy" : "đã dừng"}): ${error.name}: ${error.message}. Đóng các tab Pybricks Code, tắt/bật hub rồi thử lại.`, { cause: error });
+          item.reject(failure);
+          if (this.connected) {
+            emit(this, "error", { error: failure });
+            this.closed("Lỗi ghi Bluetooth. Robot sẽ tự dừng khi hết tín hiệu.");
+            this.device?.gatt?.disconnect();
+          }
+        }
+      }
+    } finally { this.draining = false; }
+  }
+
+  closed(reason) {
+    const wasConnected = this.connected;
+    this.connected = false;
+    for (const item of [...this.queue.splice(0), ...this.priority.splice(0)]) item.reject(new Error(reason));
+    if (wasConnected) emit(this, "disconnect", { reason });
+  }
+
+  async disconnect() {
+    this.closed("Đã ngắt kết nối SPIKE");
+    this.characteristic?.removeEventListener("characteristicvaluechanged", this.onNotification);
+    this.device?.removeEventListener("gattserverdisconnected", this.onDisconnect);
+    this.device?.gatt?.disconnect();
+    this.device = null; this.characteristic = null;
+    this.hubRunning = null;
+    this.hubStatus = null;
+    this.gattProperties = null;
+    this.stdinFlow = false; this.flowSession = null; this.lastInput = null;
+    this.sentBytes = 0; this.helloEndCount = null; this.helloSession = null;
+    this.buffer = ""; this.decoder = new TextDecoder();
+  }
+
+  getDiagnostics() { return { transportVersion: 11, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length }; }
+}

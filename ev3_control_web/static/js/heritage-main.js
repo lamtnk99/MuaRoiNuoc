@@ -5,12 +5,17 @@ import { SequenceCounter } from "./protocol.js";
 import { waitForPerformanceCompletion } from "./performance.js";
 import { SimulatorTransport } from "./simulator.js";
 import { SerialSelectionMode, SerialTransport } from "./transport.js";
+import { SpikeController } from "./spike-controller.js?v=spike-11";
+import { SpikeTransport } from "./spike-transport.js?v=spike-11";
+import { SpikeSimulator } from "./spike-simulator.js?v=spike-11";
+import { defaultRobots, targetsForGame } from "./robot-config.js?v=robot-1";
 
 const CONFIG_KEY = "hon-roi.runtime-config.v2";
 const TRUST_KEY = "hon-roi.operator-trusted.v1";
 const SEQUENCE_KEY = "ev3-control.next-sequence.v1";
 const state = {
   config: null,
+  platform: "spike",
   session: null,
   authenticated: false,
   offlineOperator: false,
@@ -64,6 +69,7 @@ async function responseJson(response) {
 function fallbackConfig() {
   return {
     schemaVersion: 2,
+    robots: defaultRobots(),
     mailboxes: { command: "cmd", ready: "ready", ack: "ack", done: "done", error: "error" },
     opcodes: { hello: 90, heartbeat: 91, stopAll: 99 },
     timings: { baudRate: 115200, handshakeTimeoutMs: 3000, ackTimeoutMs: 1500, heartbeatIntervalMs: 500, watchdogMs: 2000 },
@@ -78,6 +84,7 @@ function fallbackConfig() {
 async function loadConfig() {
   try {
     const config = await responseJson(await fetch("/api/runtime-config", { cache: "no-store" }));
+    config.robots ||= defaultRobots();
     validateRuntimeConfig(config);
     localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
     return config;
@@ -85,6 +92,7 @@ async function loadConfig() {
     const cached = localStorage.getItem(CONFIG_KEY);
     if (cached) {
       const config = JSON.parse(cached);
+      config.robots ||= defaultRobots();
       validateRuntimeConfig(config);
       showToast("Đang dùng cấu hình đã lưu vì không có mạng");
       return config;
@@ -148,12 +156,13 @@ function createLoginDialog() {
     <form class="op-dialog-card" method="dialog">
       <p class="eyebrow">MÁY VẬN HÀNH</p>
       <h2>Đăng nhập trình diễn</h2>
-      <p class="login-copy">Chỉ laptop đã pair EV3 mới cần mở chế độ này.</p>
+      <p class="login-copy">Đăng nhập trên máy dùng để kết nối và vận hành robot.</p>
       <label>Mật khẩu<input name="password" type="password" autocomplete="current-password" minlength="8" required></label>
       <div class="op-error" role="alert"></div>
-      <div class="op-dialog-actions"><button class="op-btn" value="cancel">Hủy</button><button class="op-btn primary login-submit" type="submit" value="default">Đăng nhập</button></div>
+      <div class="op-dialog-actions"><button class="op-btn login-cancel" type="button">Hủy</button><button class="op-btn primary login-submit" type="submit" value="default">Đăng nhập</button></div>
     </form>`;
   document.body.append(dialog);
+  q(".login-cancel", dialog).addEventListener("click", () => dialog.close());
   const form = q("form", dialog);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -175,7 +184,7 @@ function createLoginDialog() {
       dialog.close();
       activateOperator();
       const next = new URLSearchParams(location.search).get("next");
-      if (next === "/admin") location.assign("/admin");
+      if (["/admin", "/spike", "/admin/robots"].includes(next)) location.assign(next);
     } catch (error) {
       errorNode.textContent = error.message;
     } finally {
@@ -191,7 +200,7 @@ function openLogin() {
   q("h2", state.loginDialog).textContent = setup ? "Tạo mật khẩu quản trị" : "Đăng nhập trình diễn";
   q(".login-copy", state.loginDialog).textContent = setup
     ? "Đây là lần chạy đầu trên localhost. Hãy tạo mật khẩu tối thiểu 8 ký tự."
-    : "Chỉ laptop đã pair EV3 mới cần mở chế độ này.";
+    : "Đăng nhập trên máy dùng để kết nối và vận hành robot.";
   q(".login-submit", state.loginDialog).textContent = setup ? "Tạo mật khẩu" : "Đăng nhập";
   state.loginDialog.showModal();
   setTimeout(() => q("input", state.loginDialog).focus(), 0);
@@ -201,21 +210,32 @@ function createToolbar() {
   const toolbar = document.createElement("div");
   toolbar.className = "operator-toolbar";
   toolbar.innerHTML = `
-    <div class="operator-brand"><span class="operator-state-dot disconnected"></span><strong>EV3 · Máy diễn</strong></div>
+    <div class="operator-brand"><span class="operator-state-dot disconnected"></span><strong class="robot-brand">SPIKE · Máy diễn</strong></div>
     <div class="operator-state-copy"><b>Chưa kết nối</b><span>Bật chương trình chờ trên EV3</span></div>
-    <button class="op-btn primary connect" type="button">Kết nối EV3</button>
+    <label class="platform-label">Robot<select class="platform" aria-label="Robot trình diễn"><option value="spike">SPIKE Prime</option><option value="ev3">EV3</option></select></label>
+    <button class="op-btn primary connect" type="button">Kết nối SPIKE</button>
+    <button class="op-btn prepare" type="button" hidden>Chạy master / Nhận READY</button>
     <button class="op-btn connect-com" type="button" title="Windows 10: chọn cổng Outgoing như COM4">COM Win10</button>
     <button class="op-btn disconnect" type="button" hidden>Ngắt</button>
     <button class="op-btn stop" type="button" disabled>Dừng khẩn cấp</button>
     <details class="op-more"><summary class="op-btn">Tùy chọn</summary><div class="op-menu">
       <button class="simulate" type="button">Chạy mô phỏng</button>
       <button class="debug" type="button">Debug & diagnostics</button>
-      <a class="admin-link" href="/admin">Cấu hình 8 trò</a>
+      <a class="robot-admin-link" href="/admin/robots">Cấu hình robot</a>
+      <a class="admin-link" href="/admin">Tích trò & âm thanh</a>
       <button class="logout" type="button">Đăng xuất operator</button>
     </div></details>`;
+  q(".platform", toolbar).value = state.platform;
+  q(".platform", toolbar).addEventListener("change", async (event) => {
+    if (state.controller.transport || state.performanceRunning) { event.target.value = state.platform; return; }
+    await state.controller.disconnect();
+    state.platform = event.target.value; state.controller = null; state.simulator = null; state.lastResults.clear();
+    bindController(); renderOperator();
+  });
+  q(".prepare", toolbar).addEventListener("click", prepareSpike);
   q(".connect", toolbar).addEventListener("click", () => connectSerial(SerialSelectionMode.BLUETOOTH));
   q(".connect-com", toolbar).addEventListener("click", () => connectSerial(SerialSelectionMode.MANUAL));
-  q(".disconnect", toolbar).addEventListener("click", () => state.controller?.disconnect());
+  q(".disconnect", toolbar).addEventListener("click", async () => { await state.controller?.disconnect(); state.simulator = null; renderOperator(); });
   q(".stop", toolbar).addEventListener("click", emergencyStop);
   q(".simulate", toolbar).addEventListener("click", connectSimulator);
   q(".debug", toolbar).addEventListener("click", openDebug);
@@ -225,17 +245,20 @@ function createToolbar() {
     q(".admin-link", toolbar).classList.add("offline-flag");
     q(".admin-link", toolbar).textContent = "Admin cần kết nối mạng";
   }
+  const nodes = document.createElement("div"); nodes.className = "robot-nodes"; nodes.setAttribute("aria-live", "polite"); toolbar.append(nodes);
   document.body.append(toolbar);
   return toolbar;
 }
 
 function controllerPresentation() {
-  if (!state.controller) return ["Chưa kết nối", "Bật chương trình chờ trên EV3", "disconnected"];
+  if (!state.controller) return ["Chưa kết nối", "Kết nối robot để chuẩn bị buổi diễn", "disconnected"];
   if (state.performanceRunning && state.preparingAudio) return ["Đang chuẩn bị", "Đang chuẩn bị audio trước khi gửi lệnh", "sending"];
   if (state.performanceRunning && state.robotDone && !state.audioDone) return ["Đang phát audio", "Robot đã hoàn thành · Chờ audio kết thúc", "running"];
   if (state.performanceRunning && state.audioDone && !state.robotDone) return ["Robot đang chạy", "Audio đã hết · Chờ robot gửi DONE", "running"];
   const map = {
-    [ControllerState.DISCONNECTED]: ["Chưa kết nối", "Bật chương trình chờ trên EV3", "disconnected"],
+    [ControllerState.DISCONNECTED]: ["Chưa kết nối", state.platform === "spike" ? "Kết nối não chính rồi Chạy master / Nhận READY" : "Bật chương trình chờ trên EV3", "disconnected"],
+    connected: ["Đã kết nối Bluetooth", state.controller.stateMessage, "sending"],
+    starting: ["Đang khởi động master", state.controller.stateMessage, "sending"],
     [ControllerState.CONNECTING]: ["Đang kết nối", state.controller.stateMessage, "sending"],
     [ControllerState.TRANSPORT]: ["Bluetooth đã mở", state.controller.stateMessage, "sending"],
     [ControllerState.HANDSHAKING]: ["Đang handshake", state.controller.stateMessage, "sending"],
@@ -251,19 +274,32 @@ function controllerPresentation() {
 function renderOperator() {
   if (!state.toolbar || !state.controller) return;
   const [title, message, variant] = controllerPresentation();
-  q(".operator-state-copy b", state.toolbar).textContent = state.controller.mode === "simulator" ? `${title} · Mô phỏng` : title;
+  q(".operator-state-copy b", state.toolbar).textContent = state.simulator ? `${title} · MÔ PHỎNG` : title;
   q(".operator-state-copy span", state.toolbar).textContent = state.offlineOperator ? `${message} · Offline` : message;
   q(".operator-state-dot", state.toolbar).className = `operator-state-dot ${variant}`;
   const connected = state.controller.connected;
   const connectionBusy = [ControllerState.CONNECTING, ControllerState.TRANSPORT, ControllerState.HANDSHAKING]
     .includes(state.controller.state);
-  q(".connect", state.toolbar).hidden = connected && state.controller.state !== ControllerState.FAULT;
-  q(".connect", state.toolbar).textContent = connected ? "Handshake lại" : "Kết nối EV3";
+  const spike = state.platform === "spike";
+  const hasTransport = Boolean(state.controller.transport);
+  q(".robot-brand", state.toolbar).textContent = spike ? "SPIKE · Máy diễn" : "EV3 · Máy diễn";
+  q(".platform", state.toolbar).disabled = hasTransport || state.performanceRunning;
+  q(".connect", state.toolbar).hidden = spike ? hasTransport : connected && state.controller.state !== ControllerState.FAULT;
+  q(".connect", state.toolbar).textContent = spike ? "Kết nối SPIKE" : connected ? "Handshake lại" : "Kết nối EV3";
   q(".connect", state.toolbar).disabled = connectionBusy || state.performanceRunning;
-  q(".connect-com", state.toolbar).hidden = connected;
+  q(".prepare", state.toolbar).hidden = !spike || !hasTransport;
+  q(".prepare", state.toolbar).disabled = !state.controller.prepareEnabled || state.performanceRunning;
+  q(".connect-com", state.toolbar).hidden = spike || connected;
   q(".connect-com", state.toolbar).disabled = connectionBusy || state.performanceRunning;
-  q(".disconnect", state.toolbar).hidden = !connected;
+  q(".disconnect", state.toolbar).hidden = !hasTransport;
   q(".stop", state.toolbar).disabled = !state.controller.stopEnabled && !state.performanceRunning;
+  q(".simulate", state.toolbar).disabled = hasTransport || state.performanceRunning;
+  const nodes = q(".robot-nodes", state.toolbar); nodes.hidden = !spike;
+  if (spike) {
+    const ids = [0, ...state.config.robots.spike.expected];
+    const summary = ids.map((id) => `Não ${id}: ${state.controller.nodes.some((node) => node.id === id && node.online) ? "trực tuyến" : "chưa thấy"}`).join(" · ");
+    nodes.textContent = `${state.simulator ? "MÔ PHỎNG · " : ""}${summary}${!state.simulator && state.controller.masterInfo?.speakerStop === false ? " · Master cần nạp bản sửa tắt còi" : ""}`;
+  }
   renderActOperator();
   renderDebug();
 }
@@ -285,18 +321,17 @@ function gameStatus(game) {
   if (result?.status === "stopped") return ["Đã dừng", "fault"];
   if (result?.status === "fault") return [result.message || "Chạy thất bại", "fault"];
   if (controller?.state === ControllerState.READY) return ["Sẵn sàng chạy", "ready"];
-  if (controller?.connected) return ["Đang chuẩn bị EV3", "sending"];
-  return ["Chưa kết nối EV3", "disconnected"];
+  if (controller?.connected) return [state.platform === "spike" ? "Chờ master / READY" : "Đang chuẩn bị EV3", "sending"];
+  return [state.platform === "spike" ? "Chưa kết nối SPIKE" : "Chưa kết nối EV3", "disconnected"];
 }
 
 function renderActOperator() {
   const detail = q("#actDetail.open");
   if (!detail || !state.authenticated || !state.controller) return;
-  const cards = qa("#actGrid .actcard");
-  const index = cards.findIndex((card) => card.getAttribute("aria-expanded") === "true");
-  if (index < 0) return;
-  const game = state.config.games[index];
+  const card = q('#actGrid .actcard[aria-expanded="true"]');
+  const game = state.config.games.find((item) => item.id === Number(card?.dataset.gameId));
   let panel = q(".act-operator", detail);
+  if (!game) { panel?.remove(); return; }
   if (!panel) {
     panel = document.createElement("div");
     panel.className = "act-operator";
@@ -306,11 +341,19 @@ function renderActOperator() {
     panel.innerHTML = `<div class="act-status"><i></i><span>Tích trò đang bị tắt trong admin</span></div>`;
     return;
   }
-  const [label, variant] = gameStatus(game);
-  const disabled = !state.controller.actionEnabled || state.performanceRunning;
+  let [label, variant] = gameStatus(game);
+  let participantsReady = true;
+  if (state.platform === "spike" && state.controller.actionEnabled && !state.performanceRunning) {
+    try {
+      const missing = targetsForGame(state.config.robots, game.id).filter((id) => !state.controller.nodes.some((node) => node.id === id && node.online));
+      if (missing.length) { participantsReady = false; label = `Chờ não: ${missing.join(", ")}`; variant = "fault"; }
+    } catch (error) { participantsReady = false; label = error.message; variant = "fault"; }
+  }
+  const disabled = !state.controller.actionEnabled || state.performanceRunning || !participantsReady;
   const running = state.currentGameId === game.id && state.performanceRunning;
   const oldWarning = q(".audio-warning", panel)?.textContent || "";
   panel.innerHTML = `
+    ${state.platform === "spike" ? `<div class="act-targets">Não tham gia: ${escapeHtml((state.config.robots.spike.targets[game.id] || []).join(", "))}</div>` : ""}
     <div class="act-status ${variant}"><i></i><span>${escapeHtml(label)}</span></div>
     <button class="act-run ${running ? "running" : ""}" type="button" ${disabled ? "disabled" : ""}>${escapeHtml(game.runLabel)}</button>
     <div class="audio-warning">${escapeHtml(oldWarning)}</div>`;
@@ -319,6 +362,13 @@ function renderActOperator() {
 
 async function runGame(game, panel) {
   if (!state.controller?.actionEnabled || state.performanceRunning) return;
+  if (state.platform === "spike") {
+    try {
+      const targets = targetsForGame(state.config.robots, game.id);
+      const missing = targets.filter((id) => !state.controller.nodes.some((node) => node.id === id && node.online));
+      if (missing.length) throw new Error(`Não chưa trực tuyến: ${missing.join(", ")}`);
+    } catch (error) { showToast(error.message, "error"); return; }
+  }
   state.currentGameId = game.id;
   state.lastResults.delete(game.id);
   state.performanceRunning = true;
@@ -348,7 +398,8 @@ async function runGame(game, panel) {
   renderOperator();
   try {
     const performance = await waitForPerformanceCompletion(
-      state.controller.sendAction({ opcode: game.opcode, label: game.name, timeoutMs: game.timeoutMs }),
+      state.controller.sendAction({ opcode: game.opcode, label: game.name, timeoutMs: game.timeoutMs,
+        ...(state.platform === "spike" ? { targets: targetsForGame(state.config.robots, game.id) } : {}) }),
       audioCompletion,
       () => {
         state.robotDone = true;
@@ -387,10 +438,19 @@ async function runGame(game, panel) {
 
 async function connectSerial(selectionMode = SerialSelectionMode.BLUETOOTH) {
   if (state.performanceRunning) return showToast("Hãy đợi tích trò hiện tại kết thúc", "error");
-  if (state.controller.connected && state.controller.state === ControllerState.FAULT) {
+  if (state.platform === "ev3" && state.controller.connected && state.controller.state === ControllerState.FAULT) {
     state.controller.startHandshake().catch((error) => showToast(error.message, "error"));
     return;
   }
+  if (state.platform === "spike") {
+    try {
+      state.simulator = null;
+      await state.controller.connect(new SpikeTransport(), state.config.robots.spike);
+      showToast("Đã kết nối Bluetooth. Bấm Chạy master / Nhận READY.");
+    } catch (error) { showToast(error.message, "error", 6000); }
+    return;
+  }
+  state.simulator = null;
   const capabilities = SerialTransport.diagnostics();
   if (!capabilities.webSerial) {
     showToast("Chrome hiện tại không hỗ trợ Web Serial", "error", 6000);
@@ -409,7 +469,14 @@ async function connectSerial(selectionMode = SerialSelectionMode.BLUETOOTH) {
 }
 
 async function connectSimulator() {
+  if (state.controller.transport) return showToast("Ngắt kết nối robot hiện tại trước khi mô phỏng", "error");
   if (state.performanceRunning) return showToast("Hãy đợi tích trò hiện tại kết thúc", "error");
+  if (state.platform === "spike") {
+    state.simulator = new SpikeSimulator();
+    try { await state.controller.connect(state.simulator, state.config.robots.spike); showToast("Mô phỏng đã kết nối. Bấm Chạy master / Nhận READY."); }
+    catch (error) { showToast(error.message, "error"); }
+    return;
+  }
   state.simulator = new SimulatorTransport(state.config, { ackDelayMs: 100, doneDelayMs: 1000, chunkFrames: true });
   try {
     await state.controller.connect(state.simulator, "simulator");
@@ -445,27 +512,39 @@ async function logout() {
   location.reload();
 }
 
+async function prepareSpike() {
+  try { await state.controller.prepareMaster(); showToast("Đã nhận READY. Có thể chạy tích trò."); }
+  catch (error) { showToast(error.message, "error", 6000); }
+}
+
+function bindController() {
+  if (state.controller) return;
+  state.controller = state.platform === "spike" ? new SpikeController(state.logger) : new Ev3Controller(state.config, state.logger, sequenceCounter());
+  state.controller.addEventListener("state", () => {
+    if ([ControllerState.FAULT, ControllerState.DISCONNECTED].includes(state.controller.state)) state.audio.stop(0.05, "fault");
+    renderOperator();
+  });
+  state.controller.addEventListener("nodes", renderOperator);
+  state.controller.addEventListener("ack", (event) => { if (event.detail.type === "action" && state.currentGameId) state.audio.start(state.currentGameId); });
+  state.controller.addEventListener("disconnect", () => state.audio.stop(0.05, "fault"));
+}
+
 function activateOperator() {
   q(".operator-entry")?.remove();
-  if (!state.logger) state.logger = new DebugLogger();
-  if (!state.controller) {
-    state.controller = new Ev3Controller(state.config, state.logger, sequenceCounter());
-    state.audio = new SynchronizedAudio(state.config.games, state.logger);
-    state.controller.addEventListener("state", () => {
-      if ([ControllerState.FAULT, ControllerState.DISCONNECTED].includes(state.controller.state)) state.audio.stop(0.05, "fault");
-      renderOperator();
-    });
-    state.controller.addEventListener("ack", (event) => {
-      if (event.detail.type === "action" && state.currentGameId) state.audio.start(state.currentGameId);
-    });
-    state.controller.addEventListener("disconnect", () => state.audio.stop(0.05, "fault"));
-    state.logger.addEventListener("entry", renderDebug);
-    state.logger.addEventListener("clear", renderDebug);
+  q('#actGrid [data-operator-act]')?.removeAttribute("hidden");
+  if (!state.logger) {
+    state.logger = new DebugLogger();
+    state.logger.addEventListener("entry", renderDebug); state.logger.addEventListener("clear", renderDebug);
   }
+  state.audio ||= new SynchronizedAudio(state.config.games, state.logger);
+  bindController();
   state.toolbar ||= createToolbar();
-  const detail = q("#actDetail");
-  new MutationObserver(() => renderActOperator()).observe(detail, { childList: true, attributes: true, attributeFilter: ["class"] });
+  if (!state.operatorObserver) {
+    state.operatorObserver = new MutationObserver(() => renderActOperator());
+    state.operatorObserver.observe(q("#actDetail"), { childList: true, attributes: true, attributeFilter: ["class"] });
+  }
   renderOperator();
+  document.dispatchEvent(new Event("heritage:operator"));
 }
 
 function createDebugDialog() {
@@ -473,13 +552,14 @@ function createDebugDialog() {
   dialog.className = "op-dialog op-debug";
   dialog.innerHTML = `
     <div class="op-dialog-card" style="height:100%">
-      <div style="display:flex;justify-content:space-between;align-items:start"><div><p class="eyebrow">EV3 TRANSPORT</p><h2>Debug & diagnostics</h2></div><button class="op-btn close-debug">Đóng</button></div>
+      <div style="display:flex;justify-content:space-between;align-items:start"><div><p class="eyebrow">ROBOT TRANSPORT</p><h2>Debug & diagnostics</h2></div><button class="op-btn close-debug">Đóng</button></div>
       <div class="debug-layout"><dl class="diag-list"></dl><div class="debug-main">
         <div class="debug-tools">
           <button class="op-btn clear-log">Xóa log</button><button class="op-btn export-log">Export JSON</button>
           <label class="op-btn">ACK <input class="sim-ack" type="number" min="0" max="5000" value="100" style="width:56px">ms</label>
           <label class="op-btn">DONE <input class="sim-done" type="number" min="0" max="30000" value="1000" style="width:62px">ms</label>
           <label class="op-btn"><input class="drop-ack" type="checkbox"> Mất ACK</label><label class="op-btn"><input class="drop-done" type="checkbox"> Mất DONE</label>
+          <label class="op-btn"><input class="drop-pong" type="checkbox"> Mất heartbeat</label>
           <button class="op-btn malformed">Packet lỗi</button><button class="op-btn sim-disconnect">Mất kết nối</button>
         </div>
         <div class="log-wrap"><table class="log-table"><thead><tr><th>Thời gian</th><th>Loại</th><th>Sự kiện</th><th>Chi tiết</th><th>Raw</th></tr></thead><tbody></tbody></table></div>
@@ -490,10 +570,10 @@ function createDebugDialog() {
   q(".export-log", dialog).addEventListener("click", exportLogs);
   const updateSim = () => state.simulator?.setOptions({
     ackDelayMs: Number(q(".sim-ack", dialog).value), doneDelayMs: Number(q(".sim-done", dialog).value),
-    dropAck: q(".drop-ack", dialog).checked, dropDone: q(".drop-done", dialog).checked,
+    dropAck: q(".drop-ack", dialog).checked, dropPong: q(".drop-pong", dialog).checked, dropDone: q(".drop-done", dialog).checked,
   });
   qa("input", dialog).forEach((input) => input.addEventListener("change", updateSim));
-  q(".malformed", dialog).addEventListener("click", () => state.simulator?.emitMalformedPacket());
+  q(".malformed", dialog).addEventListener("click", () => state.simulator?.emitMalformedPacket?.());
   q(".sim-disconnect", dialog).addEventListener("click", () => state.simulator?.simulateDisconnect());
   document.body.append(dialog);
   return dialog;
@@ -511,7 +591,10 @@ function openDebug() {
 function renderDebug() {
   const dialog = state.debugDialog;
   if (!dialog || !state.controller) return;
-  const diagnostics = state.controller.getDiagnostics();
+  const diagnostics = { platform: state.platform, ...state.controller.getDiagnostics() };
+  for (const selector of [".sim-ack", ".sim-done", ".drop-ack"]) q(selector, dialog).closest("label").hidden = state.platform === "spike";
+  q(".malformed", dialog).hidden = state.platform === "spike";
+  q(".drop-pong", dialog).closest("label").hidden = state.platform !== "spike";
   q(".diag-list", dialog).innerHTML = Object.entries(diagnostics).map(([key, value]) => `<div><dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value ?? "—")}</dd></div>`).join("");
   const rows = state.logger.entries.slice(-400).map((entry) => {
     const time = new Date(entry.timestamp).toLocaleTimeString("vi-VN", { hour12: false, fractionalSecondDigits: 3 });
@@ -526,7 +609,7 @@ function renderDebug() {
 
 function exportLogs() {
   const data = {
-    diagnostics: { ...state.controller.getDiagnostics(), ...state.audio?.getDiagnostics?.() },
+    diagnostics: { platform: state.platform, ...state.controller.getDiagnostics(), ...state.audio?.getDiagnostics?.() },
     ...state.logger.exportData(),
   };
   const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: "application/json" }));
@@ -540,15 +623,23 @@ function exportLogs() {
 async function bootstrap() {
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   state.config = await loadConfig();
+  state.platform = state.config.robots.defaultPlatform;
   await loadSession();
   if (state.authenticated) activateOperator();
   else createEntryButton();
+  q("#btnBot")?.addEventListener("click", () => {
+    location.hash = "tichtro";
+    if (!state.authenticated) openLogin();
+  });
+  document.addEventListener("heritage:login", openLogin);
   const params = new URLSearchParams(location.search);
   if (!state.authenticated && params.get("login") === "1") openLogin();
   globalThis.ev3Control = Object.freeze({
     get state() { return state.controller?.state || "anonymous"; },
+    get platform() { return state.platform; },
     get diagnostics() { return state.controller?.getDiagnostics?.() || {}; },
   });
 }
 
-bootstrap();
+window.addEventListener("pagehide", () => { state.audio?.stop(0, "stopped"); state.controller?.disconnect().catch(() => {}); });
+bootstrap().catch((error) => showToast(`Không khởi động được điều khiển robot: ${error.message}`, "error", 10000));

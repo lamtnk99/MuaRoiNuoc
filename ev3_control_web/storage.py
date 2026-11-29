@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import secrets
 import sqlite3
@@ -120,6 +121,39 @@ class AppStorage:
                     (game_id, game_id, name, "Chạy tích trò", utc_now()),
                 )
             db.execute("PRAGMA optimize")
+            db.execute("CREATE TABLE IF NOT EXISTS app_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS survey_responses (
+                    id INTEGER PRIMARY KEY,
+                    answers TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+                """)
+
+    def save_survey_response(self, answers: dict[str, str]) -> None:
+        with self._lock, self._connect() as db:
+            db.execute("INSERT INTO survey_responses (answers, created_at) VALUES (?, ?)",
+                       (json.dumps(answers, ensure_ascii=False), utc_now()))
+
+    def survey_responses(self) -> list[dict[str, str]]:
+        with self._lock, self._connect() as db:
+            rows = db.execute("SELECT answers, created_at FROM survey_responses ORDER BY id DESC").fetchall()
+        return [{**json.loads(row["answers"]), "created_at": row["created_at"]} for row in rows]
+
+    def robot_settings(self) -> dict:
+        from .robots import default_robot_settings
+        with self._lock, self._connect() as db:
+            row = db.execute("SELECT value FROM app_settings WHERE name = 'robots'").fetchone()
+        return json.loads(row["value"]) if row else default_robot_settings()
+
+    def save_robot_settings(self, settings: dict) -> dict:
+        from .robots import RobotSettings
+        normalized = RobotSettings.model_validate(settings).model_dump()
+        with self._lock, self._connect() as db:
+            db.execute("INSERT INTO app_settings(name, value, updated_at) VALUES('robots', ?, ?) "
+                       "ON CONFLICT(name) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+                       (json.dumps(normalized), utc_now()))
+        return normalized
 
     def _migrate_locked_opcode_schema(self, db: sqlite3.Connection) -> None:
         """Remove the v2.1 opcode=id/UNIQUE constraints without losing data."""

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Cấu hình robot · Hồn Rối Nhân Hòa</title>
+  <link rel="icon" href="/static/favicon.svg"><link rel="stylesheet" href="/static/fonts/fonts.css">
+  <link rel="stylesheet" href="/static/css/spike.css?v={{ app_version }}-admin2">
+  <script type="module" src="/static/js/spike-main.js?v=spike-12"></script>
+</head>
+<body>
+  <header><a href="/">← Hồn Rối Nhân Hòa</a><nav><a href="/admin">Cấu hình tích trò & âm thanh</a><a href="https://code.pybricks.com/" target="_blank" rel="noopener">Mở Pybricks Code ↗</a></nav></header>
+  <main>
+    <div class="intro"><p class="eyebrow">QUẢN TRỊ ROBOT</p><h1>Chuẩn bị robot<br>cho buổi diễn.</h1><p>Cấu hình SPIKE và EV3 tại đây. Nội dung tích trò và âm thanh được quản lý riêng.</p></div>
+    <section class="card" id="robot-settings"><div class="section-head"><label>Robot dùng mặc định trên web trình diễn<select id="default-platform"><option value="spike">SPIKE Prime</option><option value="ev3">EV3</option></select></label><div class="buttons"><button id="save-robots" data-robot-save class="primary" disabled>Lưu cấu hình chạy chính</button><button id="reload-robots" disabled>Tải lại cấu hình đã lưu</button></div></div><p id="robot-save-status" data-robot-save-status role="status" aria-live="polite">Đang tải cấu hình…</p><p class="hint">Lưu xong, tải lại web trình diễn để áp dụng. Đổi ID, đội/kênh hoặc cổng motor cần nạp lại chương trình trên các hub liên quan.</p></section>
+    <div class="robot-tabs" role="tablist" aria-label="Loại robot"><button id="tab-spike" role="tab" aria-selected="true" aria-controls="panel-spike">SPIKE Prime</button><button id="tab-ev3" role="tab" aria-selected="false" aria-controls="panel-ev3">EV3</button></div>
+    <div id="panel-spike" role="tabpanel" aria-labelledby="tab-spike">
+    <section id="spike-production" class="robot-area" aria-labelledby="production-title">
+    <div class="area-heading"><p class="eyebrow">THIẾT LẬP CHẠY CHÍNH</p><h2 id="production-title">Cấu hình cho web trình diễn</h2><p class="hint">Đặt các não, cổng motor và não nhận từng tích trò, rồi lưu. Ngắt kết nối robot trước khi chỉnh cấu hình chạy chính. Chuyển động từng cảnh được lập trình trong SCENES trên mỗi hub.</p></div>
+    <div>
+      <section class="card"><p class="eyebrow">CẤU HÌNH MẠNG CÁC NÃO</p><h2>Cấu hình đội robot</h2>
+        <form id="network-form">
+          <div class="fields"><label>Mã đội<input id="team" type="number" min="1" max="65535" value="2026" required></label><label>Kênh điều phối<input id="channel" type="number" min="0" max="247" value="40" required></label></div>
+          <label>ID các não phụ bắt buộc<input id="expected" type="text" placeholder="Ví dụ: 1,2,3" autocomplete="off"></label>
+          <p class="hint">Một não: để trống. Não chính luôn là 0; tối đa 8 não phụ, ID 1–8. Mọi hub phải dùng cùng mã đội và kênh. Đổi cấu hình cần tải và nạp lại chương trình.</p>
+        </form>
+        <div class="save-row"><button data-robot-save class="primary" disabled>Lưu cấu hình chạy chính</button><p data-robot-save-status role="status" aria-live="polite"></p></div>
+      </section>
+    </div>
+    <section class="card"><h2>Cổng motor trên từng não</h2><p class="hint">Chỉ đánh dấu các cổng thực sự cắm motor. Các lựa chọn này được dùng khi tải file cho từng não. Lưu và nạp lại hub khi đổi cổng motor.</p><div id="hub-config" class="nodes"></div><div class="save-row"><button data-robot-save class="primary" disabled>Lưu cấu hình chạy chính</button><p data-robot-save-status role="status" aria-live="polite"></p></div></section>
+    <section class="card"><h2>Não tham gia từng tích trò</h2><p class="hint">Web trình diễn tự gửi cảnh đến các não đã chọn ở đây. Não phụ tham gia phải có trong danh sách ID bắt buộc phía trên. Mã cảnh lấy từ mục Tích trò & âm thanh. Bấm nút lưu ngay dưới bảng để áp dụng cho web trình diễn.</p><div class="log-scroll"><table><thead><tr><th>Tích trò / mã cảnh</th><th>Não nhận lệnh</th></tr></thead><tbody id="game-targets"></tbody></table></div><div class="save-row"><button id="save-targets" data-robot-save class="primary" disabled>Lưu cấu hình chạy chính</button><p id="targets-save-status" data-robot-save-status role="status" aria-live="polite"></p></div></section>
+    </section>
+    <section id="spike-programs" class="robot-area" aria-label="Tải và nạp chương trình">
+    <div class="setup-grid">
+      <section class="card"><p class="eyebrow">NẠP CHƯƠNG TRÌNH</p><h2>Tải chương trình cho từng não</h2>
+          <label>Não cần nạp<select id="download-id"><option value="0">0 · Não chính</option>{% for id in range(1,9) %}<option value="{{ id }}">{{ id }} · Não phụ</option>{% endfor %}</select></label>
+          <fieldset id="motor-ports"><legend>Cổng thực sự gắn motor trên não này</legend>{% for port in "ABCDEF" %}<label><input type="checkbox" value="{{ port }}">{{ port }}</label>{% endfor %}</fieldset>
+          <p class="hint">Để trống khi thử đèn/beep. Chỉ chọn cổng motor, không chọn cổng cảm biến.</p>
+          <button id="download" type="button">Tải chương trình .py</button>
+      </section>
+      <section class="card"><p class="eyebrow">HƯỚNG DẪN NẠP</p><h2>Lần đầu sử dụng</h2>
+        <ol class="steps"><li>Cài <b>Pybricks 4.0 stable</b> cho từng SPIKE Prime tại Pybricks Code.</li><li>Tải file đúng ID và cổng motor, import vào Pybricks Code rồi chạy một lần để lưu trên hub.</li><li>Ngắt kết nối Pybricks Code. Chạy các não phụ bằng nút hub; não chính có thể đang dừng.</li><li>Bấm <b>1 · Kết nối Bluetooth</b> và chọn não chính, rồi bấm <b>2 · Chạy master / Nhận READY</b>. Web chạy chương trình ở slot đang chọn nếu cần. Đợi Sẵn sàng rồi thử Đèn → Beep → Motor.</li></ol>
+        <p class="hint">Kết nối Bluetooth chưa có nghĩa chương trình đã sẵn sàng. Web phải nhận READY và thấy đủ não phụ bắt buộc.</p>
+        <p class="hint">Dùng Chrome/Edge trên Windows qua localhost hoặc HTTPS. Nạp đúng master vào slot đang chọn trước; web có thể khởi động chương trình đã lưu sau khi kết nối.</p>
+      </section>
+    </div>
+    </section>
+    <section id="spike-testing" class="robot-area" aria-labelledby="testing-title">
+    <div class="area-heading"><p class="eyebrow">CHẠY THỬ</p><h2 id="testing-title">Kiểm tra robot trước buổi diễn</h2><p class="hint">Các nút dưới đây chạy thử trực tiếp. Chọn não hoặc đổi tốc độ/góc thử không thay cấu hình chạy chính. Vận hành tích trò và âm thanh tại <a href="/">web trình diễn</a>.</p></div>
+    <section class="connection" aria-label="Kết nối SPIKE">
+      <div class="status"><span id="status-dot" class="dot"></span><div><strong id="status-title">Chưa kết nối</strong><p id="status-copy">Kết nối Bluetooth → Chạy master / Nhận READY → Thử lệnh.</p></div></div>
+      <div class="buttons"><button id="connect" class="primary" disabled>1 · Kết nối Bluetooth</button><button id="prepare-master" disabled>2 · Chạy master / Nhận READY</button><button id="simulate" disabled>Mô phỏng</button><button id="disconnect" disabled>Ngắt kết nối</button><button id="stop" class="danger" disabled>Dừng khẩn cấp</button></div>
+      <p id="notice" role="status" aria-live="polite"></p>
+      <p id="master-version" class="hint" aria-live="polite">Master: chưa kiểm tra.</p>
+    </section>
+    <section class="card"><div class="section-head"><div><p class="eyebrow">CHỌN NÃO CHẠY THỬ</p><h2>Trạng thái từng não</h2></div><button id="select-required">Chọn não chính + não bắt buộc</button></div>
+      <p class="hint">Thử đèn/beep/motor dùng những não bạn đánh dấu bên dưới. Thử cảnh dùng danh sách từng tích trò đã lưu ở bảng phía trên. Dừng khẩn gửi đến toàn bộ não đã biết, kể cả não không được chọn.</p>
+      <p id="target-summary" role="status" aria-live="polite">Thử đèn / beep / motor sẽ gửi đến não: 0.</p>
+      <div id="nodes" class="nodes" aria-live="polite"></div>
+    </section>
+    <div class="setup-grid">
+      <section class="card"><p class="eyebrow">THỬ ĐÈN VÀ ÂM BÁO</p><h2>Đèn và còi</h2>
+        <div class="buttons"><button id="test-light" class="action" disabled>Thử đèn</button><button id="test-beep" class="action" disabled>Thử beep</button></div>
+        <p class="hint">Gửi lệnh thử đến các não đang chọn phía trên.</p>
+      </section>
+      <section class="card"><p class="eyebrow">THỬ MOTOR CÙNG CỔNG</p><h2>Motor cùng thông số</h2>
+        <div class="fields motor-fields"><label>Cổng<select id="motor-port">{% for port in "ABCDEF" %}<option value="{{ loop.index0 }}">{{ port }}</option>{% endfor %}</select></label><label>Tốc độ °/s<input id="speed" type="number" min="30" max="600" value="120" step="1"></label><label>Góc tương đối °<input id="angle" type="number" min="-720" max="720" value="45" step="1"></label></div>
+        <button id="test-motor" class="action" disabled>Chạy thử cùng cổng</button>
+        <p class="hint">Mọi não được chọn nhận cùng cổng, tốc độ và góc.</p>
+      </section>
+      <section class="card"><p class="eyebrow">THỬ MOTOR KHÁC CỔNG</p><h2>Thử motor riêng từng não</h2>
+        <p class="hint">Chọn các não ở phần trạng thái phía trên. Ví dụ não 0 cổng D, não 1 cổng B; đặt tốc độ/góc riêng rồi bấm chạy một lượt chung.</p>
+        <div class="log-scroll"><table><thead><tr><th>Não</th><th>Cổng</th><th>Tốc độ °/s</th><th>Góc °</th></tr></thead><tbody id="group-motor-rows"></tbody></table></div>
+        <p id="group-motor-summary" class="hint" aria-live="polite"></p>
+        <button id="test-motor-group" class="action" disabled>Chạy đồng thời các motor đã chọn</button>
+        <p id="group-motor-capability" class="hint" aria-live="polite">Nhận READY để kiểm tra master có hỗ trợ thử motor riêng từng não.</p>
+        <p class="hint">Thử với motor tháo khỏi cơ cấu trước. Góc tính từ vị trí hiện tại; dấu âm quay ngược. Cổng phải được chọn khi tải chương trình và có motor cắm thật.</p>
+      </section>
+      <section class="card"><p class="eyebrow">THỬ TÌNH HUỐNG LỖI</p><h2>Mô phỏng trước khi gắn robot</h2>
+        <p class="hint">Mô phỏng kiểm tra giao diện và luồng lệnh, không chứng minh chất lượng Bluetooth/motor thật.</p>
+        <div class="sim-options"><label><input id="sim-drop-done" type="checkbox">Không trả hoàn thành</label><label><input id="sim-drop-pong" type="checkbox">Mất heartbeat</label><label><input id="sim-prepare-error" type="checkbox">Não phụ từ chối cảnh</label></div>
+        <button id="sim-disconnect" disabled>Mô phỏng mất kết nối</button>
+      </section>
+    </div>
+    <section class="card"><p class="eyebrow">THỬ CẢNH ROBOT</p><h2>Thử cảnh đã cấu hình</h2><p class="hint">Các nút này thử robot, không phát audio của buổi diễn. Bộ .py tải từ web chứa 8 cảnh mẫu đèn/beep. Sửa bảng SCENES trên từng não để thay bằng chuyển động rối của bạn. Opcode trong admin phải khớp mã SCENES.</p>
+      <p id="performance" role="status" aria-live="polite">Chưa có cảnh đang chạy.</p><div id="games" class="games"></div>
+    </section>
+    <details class="card troubleshooting"><summary>Hướng dẫn xử lý lỗi và giới hạn</summary>
+      <ul><li><b>Không thấy hub:</b> cài Pybricks, bật Bluetooth hub, đóng/ngắt Pybricks Code và các ứng dụng đang kết nối hub.</li><li><b>Kết nối nhưng không READY:</b> chạy đúng file não chính; kiểm tra mã đội/kênh và ID não phụ bắt buộc.</li><li><b>Không thấy não phụ:</b> nạp đúng ID duy nhất, chạy chương trình; não phụ không giữ kết nối với máy tính.</li><li><b>Lỗi mã 1:</b> cảnh không có trong SCENES; <b>2:</b> thiếu motor/cổng chưa khai báo; <b>3:</b> quá hạn; <b>4:</b> mất tín hiệu; <b>7:</b> tham số cảnh sai; <b>8:</b> lỗi motor hoặc kẹt.</li><li><b>Chưa xác nhận dừng đủ não:</b> kiểm tra trực tiếp hub. Nút giữa mỗi hub dừng chương trình trên hub đó; các hub còn lại tự dừng khi phát hiện mất tín hiệu.</li><li>Các hub nhận lệnh bắt đầu qua broadcast ở thời điểm khác nhau. Cần đo độ lệch thực tế nếu diễn đồng bộ chính xác với nhạc.</li><li>Não chính vừa kết nối web vừa trao đổi broadcast có thể chậm hơn. Thử đầy đủ số hub, khoảng cách và môi trường thi trước khi dùng.</li><li>Đã đăng nhập và mở trang này ít nhất một lần thì có thể dùng bản đã cache khi mất Internet. Tải .py và quản trị cần máy chủ hoạt động; giữ máy chủ local khi vận hành.</li></ul>
+      <p><a href="https://docs.pybricks.com/en/v4.0.0/messaging/" target="_blank" rel="noopener">Tài liệu Pybricks 4.0 ↗</a></p>
+    </details>
+    <details class="card"><summary>Nhật ký gửi/nhận</summary><div class="buttons"><button id="export-log">Tải nhật ký JSON</button><button id="clear-log">Xóa nhật ký</button></div><pre id="diagnostics"></pre><div class="log-scroll"><table><thead><tr><th>Giờ</th><th>Loại</th><th>Sự kiện</th><th>Chi tiết</th></tr></thead><tbody id="logs"></tbody></table></div></details>
+    </section>
+    </div>
+    <div id="panel-ev3" role="tabpanel" aria-labelledby="tab-ev3" hidden>
+      <div class="area-heading"><p class="eyebrow">THIẾT LẬP CHẠY CHÍNH</p><h2>Cấu hình EV3 cho web trình diễn</h2></div>
+      <section class="card"><h2>Cấu hình EV3</h2><p class="hint">Chạy chương trình chờ trên EV3 trước khi kết nối. Tên mailbox và nhịp tín hiệu phải khớp chương trình EV3-G.</p><div id="ev3-settings" class="setup-grid"><div><h3>Mailbox</h3><div id="ev3-mailboxes" class="fields"></div></div><div><h3>Kết nối & thời hạn</h3><div id="ev3-timings" class="fields"></div></div></div><div class="save-row"><button data-robot-save class="primary" disabled>Lưu cấu hình chạy chính</button><p data-robot-save-status role="status" aria-live="polite"></p></div></section>
+      <div class="area-heading"><p class="eyebrow">CHẠY THỬ</p><h2>Kiểm tra EV3 trước buổi diễn</h2></div>
+      <section class="connection"><div class="status"><span id="ev3-dot" class="dot disconnected"></span><div><strong id="ev3-state">Chưa kết nối</strong><p id="ev3-copy">Chạy chương trình chờ trên EV3.</p></div></div><div class="buttons"><button id="ev3-connect" disabled>Kết nối EV3</button><button id="ev3-com" disabled>COM Windows</button><button id="ev3-simulate" disabled>Mô phỏng EV3</button><button id="ev3-disconnect" disabled>Ngắt kết nối</button><button id="ev3-stop" class="danger" disabled>Dừng khẩn cấp</button></div><p id="ev3-notice" role="status" aria-live="polite"></p></section>
+      <section class="card"><h2>Thử lệnh EV3</h2><label>Tích trò<select id="ev3-game"></select></label><button id="ev3-test" disabled>Chạy thử robot</button><p class="hint">Thử opcode đã lưu của tích trò; không phát âm thanh.</p></section>
+      <details class="card"><summary>Nhật ký EV3</summary><div class="buttons"><button id="ev3-export">Tải nhật ký JSON</button><button id="ev3-clear">Xóa nhật ký</button></div><pre id="ev3-diagnostics"></pre><pre id="ev3-logs"></pre></details>
+    </div>
+  </main>
+  <footer>Hồn Rối Nhân Hòa · Quản trị robot · v{{ app_version }}</footer>
+</body></html>

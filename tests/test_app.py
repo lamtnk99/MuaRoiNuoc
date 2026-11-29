@@ -38,7 +38,7 @@ def test_health_and_default_protocol_schema() -> None:
     client = TestClient(app)
     assert client.get("/api/health").json() == {
         "status": "ok",
-        "appVersion": "2.3.2",
+        "appVersion": "2.5.1",
         "protocolVersion": "1",
     }
     payload = client.get("/api/default-config").json()
@@ -60,6 +60,67 @@ def test_admin_redirects_and_api_rejects_anonymous_user() -> None:
     assert response.status_code == 303
     assert response.headers["location"] == "/?login=1&next=/admin"
     assert client.get("/api/admin/games").status_code == 401
+
+
+def test_spike_page_and_download_require_operator() -> None:
+    client = TestClient(app)
+    response = client.get("/spike", follow_redirects=False)
+    assert response.status_code == 303
+    assert response.headers["location"] == "/admin/robots?tab=spike"
+    assert client.get("/admin/robots", follow_redirects=False).headers["location"] == "/?login=1&next=/admin/robots"
+    assert client.get("/api/spike/program").status_code == 401
+
+
+def test_spike_download_has_requested_hub_configuration(authenticated_client: tuple[TestClient, str]) -> None:
+    client, _ = authenticated_client
+    response = client.get("/api/spike/program", params={"hub_id": 2, "team": 1234, "channel": 80, "ports": "AF"})
+    assert response.status_code == 200
+    assert "spike_satellite_2.py" in response.headers["content-disposition"]
+    assert response.headers["cache-control"] == "no-store"
+    assert "HUB_ID = 2" in response.text and "TEAM_ID = 1234" in response.text
+    assert "RADIO_CHANNEL = 80" in response.text and "MOTOR_PORTS = ('A', 'F')" in response.text
+    assert "class Coordinator" in response.text and "class PrimeDriver" in response.text
+    compile(response.text, "download.py", "exec")
+    for params in ({"ports": "AA"}, {"ports": "AZ"}, {"hub_id": 9}, {"channel": 248}, {"team": 0}):
+        assert client.get("/api/spike/program", params=params).status_code == 422
+
+
+def test_spike_page_has_operator_tools_and_all_assets(authenticated_client: tuple[TestClient, str]) -> None:
+    client, _ = authenticated_client
+    response = client.get("/admin/robots")
+    assert response.status_code == 200
+    assert 'id="test-motor"' in response.text and 'id="stop"' in response.text
+    assert 'id="prepare-master" disabled' in response.text
+    assert 'id="master-version"' in response.text
+    assert '/static/js/spike-main.js?v=spike-12' in response.text
+    assert "SCENES" in response.text
+    assert 'id="tab-spike"' in response.text and 'id="tab-ev3"' in response.text
+    assert 'id="game-targets"' in response.text
+    for name in ("spike-main.js", "spike-controller.js", "spike-transport.js", "spike-simulator.js"):
+        assert client.get(f"/static/js/{name}").status_code == 200
+
+
+def test_robot_settings_auth_csrf_and_runtime_share_saved_config(authenticated_client):
+    client, csrf = authenticated_client
+    anonymous = TestClient(app)
+    assert anonymous.get("/api/admin/robots").status_code == 401
+    original = client.get("/api/admin/robots").json()["robots"]
+    import copy
+    draft = copy.deepcopy(original)
+    draft["spike"]["expected"] = [1]
+    draft["spike"]["targets"]["5"] = [1]
+    draft["ev3"]["mailboxes"]["command"] = "robot_cmd"
+    assert client.put("/api/admin/robots", json=draft).status_code == 403
+    try:
+        result = client.put("/api/admin/robots", json=draft, headers={"X-CSRF-Token": csrf})
+        assert result.status_code == 200
+        runtime = client.get("/api/runtime-config").json()
+        assert runtime["robots"] == result.json()["robots"]
+        assert runtime["robots"]["spike"]["targets"]["5"] == [1]
+        assert runtime["mailboxes"]["command"] == "robot_cmd"
+        assert len(runtime["games"]) == 8
+    finally:
+        client.put("/api/admin/robots", json=original, headers={"X-CSRF-Token": csrf})
 
 
 def test_authenticated_game_update_requires_csrf(authenticated_client: tuple[TestClient, str]) -> None:

@@ -1,0 +1,666 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { SpikeController, SPIKE_MAX_WIRE_ID } from "../../ev3_control_web/static/js/spike-controller.js";
+import { SpikeSimulator } from "../../ev3_control_web/static/js/spike-simulator.js";
+import { SpikeTransport, PYBRICKS_COMMAND, PYBRICKS_CAPABILITIES } from "../../ev3_control_web/static/js/spike-transport.js";
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const logger = { add() {} };
+const action = { opcode: 102, targets: [0, 1], timeoutMs: 1000 };
+
+test("SPIKE sends one grouped motor RUN with D on master and B on satellite", async () => {
+  const ctl = controller(), transport = simulator(), messages = [];
+  const send = transport.send.bind(transport);
+  transport.send = (message) => { messages.push(message); return send(message); };
+  try {
+    await connectReady(ctl, transport, { expected: [1] });
+    ctl.nodes = [{ id: 0, online: true, motorMask: 8 }, { id: 1, online: true, motorMask: 2 }];
+    await ctl.sendAction({ opcode: 103, targets: [0, 1], motors: [[0, 3, 120, 45], [1, 1, 180, -90]], timeoutMs: 1000 });
+    const runs = messages.filter((message) => message.t === "RUN");
+    assert.equal(runs.length, 1);
+    assert.deepEqual(runs[0].motors, [[0, 3, 120, 45], [1, 1, 180, -90]]);
+    assert.equal(ctl.state, "ready");
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE rejects unsupported master or invalid per-hub motor settings before sending", async () => {
+  const ctl = controller(), transport = simulator(), messages = [];
+  const send = transport.send.bind(transport);
+  transport.send = (message) => { messages.push(message); return send(message); };
+  try {
+    await connectReady(ctl, transport, { expected: [1] });
+    ctl.nodes = [{ id: 0, online: true, motorMask: 8 }, { id: 1, online: true, motorMask: 2 }];
+    const group = { opcode: 103, targets: [0, 1], motors: [[0, 3, 120, 45], [1, 1, 120, 45]] };
+    ctl.masterInfo.perHubMotor = false;
+    assert.throws(() => ctl.sendAction(group), /Nạp master mới/);
+    ctl.masterInfo.perHubMotor = true;
+    for (const motors of [[], [[0, 3, 120, 45]], [[0, 3, 120, 45], [0, 3, 120, 45]], [[0, 3, 120, 45], [1, 2, 120, 45]], [[0, 3, 120, 45], [1, 1, 120, 0]]]) {
+      assert.throws(() => ctl.sendAction({ ...group, motors }));
+    }
+    assert.equal(messages.filter((message) => message.t === "RUN").length, 0);
+    assert.equal(ctl.state, "ready");
+  } finally { await ctl.disconnect(); }
+});
+function controller() { return new SpikeController(logger, { heartbeatMs: 20, watchdogMs: 100, handshakeMs: 200, prepareMs: 100 }); }
+function simulator(options = {}) { return new SpikeSimulator({ prepareMs: 5, runMs: 20, ...options }); }
+async function connectReady(ctl, transport, config) {
+  await ctl.connect(transport, config);
+  return ctl.prepareMaster();
+}
+
+async function withGatt(callback, { maxWrite = 512, running = true, statusDelayMs = 0,
+  notifyStatus = true, statusTimeoutMs = 3000, inputTimeoutMs = 1200, properties = { write: true, notify: true, writeWithoutResponse: false },
+  write = async () => {} } = {}) {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const originalSecure = globalThis.isSecureContext;
+  const device = new EventTarget(), characteristic = new EventTarget(), writes = [];
+  device.name = "SPIKE Main";
+  let statusTimer;
+  characteristic.properties = properties;
+  const sendStatus = (nextRunning = running) => {
+    const status = new DataView(new ArrayBuffer(7));
+    status.setUint32(1, nextRunning ? 1 << 6 : 0, true);
+    status.setUint8(5, 3); status.setUint8(6, 3);
+    characteristic.value = status;
+    characteristic.dispatchEvent(new Event("characteristicvaluechanged"));
+  };
+  characteristic.startNotifications = async () => {
+    if (!notifyStatus) return;
+    if (statusDelayMs) statusTimer = setTimeout(sendStatus, statusDelayMs);
+    else sendStatus();
+  };
+  characteristic.writeValueWithResponse = async (packet) => { writes.push(packet.slice()); await write(packet); };
+  const caps = new DataView(new ArrayBuffer(11)); caps.setUint16(0, maxWrite, true); caps.setUint8(10, 20);
+  const service = { async getCharacteristic(uuid) {
+    if (uuid === PYBRICKS_CAPABILITIES) return { async readValue() { return caps; } };
+    assert.equal(uuid, PYBRICKS_COMMAND); return characteristic;
+  } };
+  const info = { async getCharacteristic(uuid) { return { async readValue() {
+    return new TextEncoder().encode(uuid === "firmware_revision_string" ? "4.0.1" : "1.5.0");
+  } }; } };
+  const server = { async getPrimaryService(uuid) { return uuid === "device_information" ? info : service; } };
+  device.gatt = { connected: false, async connect() { this.connected = true; return server; }, disconnect() { this.connected = false; } };
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { bluetooth: { async requestDevice(options) { assert.ok(options.filters[0].services.length); return device; } } } });
+  globalThis.isSecureContext = true;
+  const transport = new SpikeTransport({ statusTimeoutMs, inputTimeoutMs });
+  try { await callback(transport, { writes, device, characteristic, sendStatus }); }
+  finally {
+    clearTimeout(statusTimer);
+    await transport.disconnect();
+    if (originalNavigator) Object.defineProperty(globalThis, "navigator", originalNavigator); else delete globalThis.navigator;
+    globalThis.isSecureContext = originalSecure;
+  }
+}
+
+function hubReply(transport, message) {
+  const text = new TextEncoder().encode(`@HR ${JSON.stringify(message)}\n`);
+  const packet = new Uint8Array(text.length + 1); packet[0] = 1; packet.set(text, 1);
+  transport.receive(new DataView(packet.buffer));
+}
+
+test("SPIKE masks random uint32 sessions to the hub small-int range", async () => {
+  const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { configurable: true, value: { getRandomValues(array) { array[0] = 0xffffffff; return array; } } });
+  const ctl = controller();
+  try {
+    await connectReady(ctl, simulator());
+    assert.equal(ctl.session, SPIKE_MAX_WIRE_ID);
+    assert.ok(ctl.q > 0 && ctl.q <= SPIKE_MAX_WIRE_ID);
+  } finally {
+    await ctl.disconnect();
+    if (originalCrypto) Object.defineProperty(globalThis, "crypto", originalCrypto); else delete globalThis.crypto;
+  }
+});
+
+test("SPIKE refuses sequence overflow in commands and heartbeat", async () => {
+  for (const heartbeat of [false, true]) {
+    const ctl = controller(), hub = simulator();
+    try {
+      await connectReady(ctl, hub);
+      clearInterval(ctl.timer); ctl.timer = null;
+      let sends = 0;
+      const send = hub.send.bind(hub);
+      hub.send = async (message) => { sends++; return send(message); };
+      ctl.q = SPIKE_MAX_WIRE_ID - 1;
+      await ctl.request("HELLO", { expected: [], team: 2026, channel: 40 }, 200, "READY");
+      assert.equal(ctl.q, SPIKE_MAX_WIRE_ID);
+      sends = 0;
+      if (heartbeat) assert.doesNotThrow(() => ctl.heartbeat());
+      else assert.throws(() => ctl.request("HELLO", {}, 200, "READY"), /hết mã lệnh/);
+      assert.equal(sends, 0); assert.equal(ctl.q, SPIKE_MAX_WIRE_ID);
+      assert.equal(ctl.state, "fault");
+    } finally { await ctl.disconnect(); }
+  }
+});
+
+test("SPIKE requires READY, all selected nodes complete, and ACK precedes DONE", async () => {
+  const hub = simulator(), ctl = controller();
+  const states = []; ctl.addEventListener("state", (e) => states.push(e.detail.state));
+  try {
+    const connecting = connectReady(ctl, hub, { expected: [1] });
+    assert.equal(ctl.actionEnabled, false);
+    await connecting;
+    const result = await ctl.sendAction(action);
+    assert.ok(result.sequenceId > 1);
+    assert.equal(ctl.state, "ready");
+    assert.ok(states.includes("running"));
+    assert.equal(ctl.nodes.find((n) => n.id === 1).state, "done");
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE refuses a missing required satellite at handshake", async () => {
+  const ctl = controller();
+  try {
+    await assert.rejects(connectReady(ctl, simulator({ missing: [2] }), { expected: [1, 2] }), /trực tuyến/);
+    assert.equal(ctl.actionEnabled, false); assert.equal(ctl.connected, true);
+    assert.equal(ctl.prepareEnabled, true);
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE validates targets and motor limits before sending", async () => {
+  const ctl = controller();
+  try {
+    await connectReady(ctl, simulator(), { expected: [1] });
+    assert.throws(() => ctl.sendAction({ ...action, targets: [1, 1] }), /ID/);
+    assert.throws(() => ctl.sendAction({ ...action, targets: [2] }), /trực tuyến/);
+    assert.throws(() => ctl.sendAction({ ...action, speed: 1000 }), /motor/);
+    assert.equal(ctl.state, "ready");
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE stop cancels active scene and waits for stop confirmation", async () => {
+  const ctl = controller(), hub = simulator({ runMs: 500 });
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    const running = ctl.sendAction(action);
+    const rejection = assert.rejects(running, /STOP_ALL/);
+    await sleep(15);
+    await ctl.emergencyStop(); await rejection;
+    assert.equal(ctl.state, "ready");
+    assert.equal(ctl.nodes.find((n) => n.id === 1).state, "stopped");
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE enforces heartbeat even while a scene is running", async () => {
+  const ctl = controller(), hub = simulator({ runMs: 500 });
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    hub.setOptions({ dropPong: true });
+    await assert.rejects(ctl.sendAction(action), /phản hồi não chính/);
+    assert.equal(ctl.state, "fault"); assert.equal(ctl.timer, null);
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE ignores stale sessions and late DONE after STOP", async () => {
+  const ctl = controller(), hub = simulator({ runMs: 500 });
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    ctl.receive({ v: 1, s: ctl.session + 1, q: 1, t: "ERROR", message: "old" });
+    assert.equal(ctl.state, "ready");
+    const promise = ctl.sendAction(action), oldQ = ctl.pending.q;
+    const rejected = assert.rejects(promise, /STOP_ALL/);
+    await ctl.emergencyStop(); await rejected;
+    ctl.receive({ v: 1, s: ctl.session, q: oldQ, t: "DONE" });
+    ctl.receive({ v: 1, s: ctl.session, q: oldQ, t: "ERROR", message: "late error" });
+    assert.equal(ctl.state, "ready");
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE times out preparation without repeating a RUN", async () => {
+  const ctl = controller(), hub = simulator();
+  const originalSend = hub.send.bind(hub); let runs = 0;
+  hub.send = async (message) => { if (message.t === "RUN") { runs++; return; } return originalSend(message); };
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    await assert.rejects(ctl.sendAction(action), /ACK chuẩn bị/);
+    assert.equal(runs, 1); assert.equal(ctl.state, "fault");
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE firmware program stop or unexpected disconnect locks controls", async () => {
+  const ctl = controller(), hub = simulator();
+  try {
+    await connectReady(ctl, hub);
+    hub.dispatchEvent(new CustomEvent("hubstatus", { detail: { running: false } }));
+    assert.equal(ctl.state, "fault");
+    hub.simulateDisconnect(); assert.equal(ctl.state, "disconnected");
+    assert.ok(ctl.nodes.every((node) => !node.online));
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE stdout parser handles split UTF-8, combined lines, and debug output", () => {
+  const transport = new SpikeTransport(), messages = [], logs = [];
+  transport.addEventListener("message", (e) => messages.push(e.detail)); transport.addEventListener("log", (e) => logs.push(e.detail));
+  const bytes = new TextEncoder().encode('debug\n@HR {"v":1,"s":7,"q":2,"t":"ERROR","message":"Não phụ"}\n@HR {"v":1,"s":7,"q":3,"t":"DONE"}\n');
+  for (let i = 0; i < bytes.length; i += 7) {
+    const chunk = new Uint8Array(1 + Math.min(7, bytes.length - i)); chunk[0] = 1; chunk.set(bytes.subarray(i, i + 7), 1);
+    transport.receive(new DataView(chunk.buffer));
+  }
+  assert.equal(messages.length, 2); assert.equal(messages[0].message, "Não phụ"); assert.equal(logs[0].message, "debug");
+});
+
+test("SPIKE serializes fragmented GATT writes and gives STOP priority between lines", async () => {
+  const transport = new SpikeTransport(), writes = [];
+  transport.connected = true; transport.maxWrite = 12;
+  transport.characteristic = { async writeValueWithResponse(packet) { writes.push(packet.slice()); await sleep(1); } };
+  const first = transport.send({ t: "RUN", q: 1, angle: 45 });
+  const skipped = transport.send({ t: "RUN", q: 2 }); const rejected = assert.rejects(skipped, /STOP/);
+  transport.clearNormalQueue();
+  const stop = transport.send({ t: "STOP", q: 3 }, { priority: true });
+  await Promise.all([first, stop, rejected]);
+  assert.ok(writes.every((packet) => packet[0] === 6 && packet.length <= 12));
+  const stdout = new TextDecoder().decode(Uint8Array.from(writes.flatMap((packet) => [...packet.subarray(1)])));
+  assert.deepEqual(stdout.trim().split("\n").map(JSON.parse).map((m) => m.q), [1, 3]);
+});
+
+test("SPIKE preserves STOP priority while waiting for input consumption", async () => {
+  const transport = new SpikeTransport(), writes = [];
+  transport.connected = true;
+  transport.helloEndCount = 0; transport.helloSession = 7;
+  hubReply(transport, { v: 1, s: 7, q: 1, t: "READY", stdinFlow: 1, helloInputCount: 0, inputCount: 0 });
+  transport.characteristic = Object.assign(new EventTarget(), { async writeValueWithResponse(packet) {
+    writes.push(packet.slice());
+    await sleep(10);
+    hubReply(transport, { v: 1, s: 7, t: "INPUT", n: transport.sentBytes });
+  } });
+  const first = transport.send({ v: 1, s: 7, q: 2, t: "RUN", angle: 45 });
+  const skipped = transport.send({ v: 1, s: 7, q: 3, t: "RUN" });
+  const rejected = assert.rejects(skipped, /STOP/);
+  transport.clearNormalQueue();
+  const stop = transport.send({ v: 1, s: 7, q: 4, t: "STOP" }, { priority: true });
+  await Promise.all([first, stop, rejected]);
+  const text = new TextDecoder().decode(Uint8Array.from(writes.flatMap((packet) => [...packet.subarray(1)])));
+  assert.deepEqual(text.trim().split("\n").map(JSON.parse).map((message) => message.q), [2, 4]);
+  await transport.disconnect();
+});
+
+test("SPIKE reads profile/capabilities and subscribes using a mock GATT server", async () => {
+  await withGatt(async (transport) => {
+    await transport.connect();
+    assert.equal(transport.connected, true); assert.equal(transport.maxWrite, 20);
+    assert.equal(transport.hubMaxWrite, 512); assert.equal(transport.firmware, "4.0.1");
+    assert.equal(transport.hubRunning, true);
+    assert.equal(transport.hubStatus.selectedSlot, 3); assert.equal(transport.hubStatus.programId, 3);
+  });
+});
+
+test("SPIKE sends HELLO and RUN through a 63-byte stdin despite a 512-byte GATT capability", async () => {
+  const pending = [], received = [], writesAt = [];
+  const hello = { v: 1, s: 1057380840, q: 1, t: "HELLO", expected: [], team: 2026, channel: 40 };
+  const run = { v: 1, s: 1057380840, q: 2, t: "RUN", targets: [0, 1, 2, 3, 4, 5, 6, 7, 8], op: 103, port: 0, speed: 120, angle: 45, ms: 30000 };
+  const write = async (packet) => {
+    if (pending.length + packet.length - 1 > 63) throw new DOMException("GATT Error Unknown.", "NetworkError");
+    pending.push(...packet.subarray(1)); writesAt.push(performance.now());
+  };
+  const oldHelloPacket = new Uint8Array([6, ...new TextEncoder().encode(JSON.stringify(hello) + "\n")]);
+  await assert.rejects(write(oldHelloPacket), /GATT Error Unknown/);
+  const drain = setInterval(() => { received.push(...pending.splice(0)); }, 10);
+  try {
+    await withGatt(async (transport, { writes }) => {
+      await transport.connect();
+      await Promise.all([transport.send(hello), transport.send(run)]);
+      assert.ok(writes.length > 2 && writes.every((packet) => packet[0] === 6 && packet.length <= 20));
+      assert.ok(writesAt.slice(1).every((at, i) => at - writesAt[i] >= 15), "stdin writes must be paced");
+      received.push(...pending.splice(0));
+      const lines = new TextDecoder().decode(new Uint8Array(received)).trim().split("\n").map(JSON.parse);
+      assert.deepEqual(lines, [hello, run]);
+    }, { write });
+  } finally { clearInterval(drain); }
+});
+
+test("SPIKE keeps Bluetooth connected with no HELLO or PING while the master is stopped", async () => {
+  await withGatt(async (transport, { writes }) => {
+    const ctl = controller();
+    try {
+      await ctl.connect(transport);
+      await sleep(60);
+      assert.equal(writes.length, 0); assert.equal(ctl.state, "connected");
+      assert.equal(ctl.connected, true); assert.equal(ctl.prepareEnabled, true);
+      assert.equal(ctl.actionEnabled, false); assert.equal(ctl.stopEnabled, false);
+      assert.throws(() => ctl.sendAction(action), /chưa sẵn sàng/);
+    } finally { await ctl.disconnect(); }
+  }, { running: false });
+});
+
+test("SPIKE starts the selected slot only on prepare, then HELLO/READY unlock tests", async () => {
+  let reportRunning, reference;
+  const received = [];
+  await withGatt(async (transport, { writes, sendStatus }) => {
+    reference = transport; reportRunning = () => sendStatus(true);
+    const ctl = new SpikeController(logger, { heartbeatMs: 1000, handshakeMs: 2000 });
+    try {
+      await ctl.connect(transport);
+      assert.equal(writes.length, 0);
+      const preparing = ctl.prepareMaster();
+      assert.equal(ctl.state, "starting"); assert.equal(ctl.actionEnabled, false);
+      await assert.rejects(ctl.prepareMaster(), /chờ thao tác/i);
+      await preparing;
+      assert.deepEqual([...writes[0]], [1, 3]); // Current slot from profile 1.5 status.
+      assert.equal(ctl.state, "ready"); assert.equal(ctl.actionEnabled, true);
+      assert.ok(writes.slice(1).every((packet) => packet[0] === 6));
+    } finally { await ctl.disconnect(); }
+  }, { running: false, write: async (packet) => {
+    if (packet[0] === 1) { setTimeout(reportRunning, 5); return; }
+    received.push(...packet.subarray(1));
+    if (received.at(-1) === 10) {
+      const hello = JSON.parse(new TextDecoder().decode(Uint8Array.from(received)));
+      assert.equal(hello.t, "HELLO");
+      hubReply(reference, { v: 1, s: hello.s, q: hello.q, t: "STATUS", nodes: [{ id: 0, online: true }] });
+      hubReply(reference, { v: 1, s: hello.s, q: hello.q, t: "READY", stdinFlow: 1, hostInputLease: 1 });
+    }
+  } });
+});
+
+test("SPIKE running master still waits for a separate prepare click", async () => {
+  const ctl = controller(), hub = simulator(), messages = [];
+  hub.hubRunning = true;
+  const send = hub.send.bind(hub); hub.send = (message) => { messages.push(message); return send(message); };
+  hub.startProgram = () => { throw new Error("Must not restart a running master"); };
+  try {
+    await ctl.connect(hub); await sleep(40);
+    assert.equal(messages.length, 0); assert.equal(ctl.state, "connected");
+    await ctl.prepareMaster();
+    assert.equal(messages[0].t, "HELLO"); assert.equal(ctl.actionEnabled, true);
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE start failure retains Bluetooth for manual start and a fresh READY", async () => {
+  const ctl = controller(), hub = simulator(), messages = [];
+  const send = hub.send.bind(hub);
+  hub.send = (message) => { messages.push(message); return send(message); };
+  let attempts = 0;
+  hub.startProgram = async () => { attempts++; throw new Error("Slot chưa chạy được"); };
+  try {
+    await ctl.connect(hub);
+    await assert.rejects(ctl.prepareMaster(), /Slot/);
+    await sleep(40);
+    assert.equal(attempts, 1); assert.equal(messages.length, 0);
+    assert.equal(ctl.connected, true); assert.equal(ctl.prepareEnabled, true);
+    assert.equal(ctl.actionEnabled, false); assert.equal(ctl.stopEnabled, false);
+    const failedSession = ctl.session;
+    hub.hubRunning = true; // Operator starts the saved master with its hub button.
+    await ctl.prepareMaster();
+    assert.notEqual(ctl.session, failedSession);
+    assert.equal(attempts, 1); assert.equal(messages[0].t, "HELLO");
+    assert.equal(ctl.state, "ready");
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE can restart a stopped master without reconnecting Bluetooth", async () => {
+  const ctl = controller(), hub = simulator();
+  try {
+    await connectReady(ctl, hub);
+    hub.hubRunning = false;
+    hub.dispatchEvent(new CustomEvent("hubstatus", { detail: { running: false } }));
+    assert.equal(ctl.state, "fault"); assert.equal(ctl.connected, true);
+    assert.equal(ctl.actionEnabled, false); assert.equal(ctl.prepareEnabled, true);
+    await ctl.prepareMaster();
+    assert.equal(ctl.state, "ready"); assert.equal(hub.hubRunning, true);
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE disconnect during start cannot send HELLO or resurrect READY", async () => {
+  const ctl = controller(), hub = simulator();
+  let completeStart;
+  hub.startProgram = () => new Promise((resolve) => { completeStart = resolve; });
+  let sends = 0;
+  hub.send = async () => { sends++; };
+  await ctl.connect(hub);
+  const preparing = ctl.prepareMaster();
+  const rejected = assert.rejects(preparing, /Bluetooth đã ngắt/);
+  await ctl.disconnect();
+  completeStart();
+  await rejected;
+  assert.equal(sends, 0); assert.equal(ctl.state, "disconnected");
+  assert.equal(ctl.transport, null); assert.equal(ctl.timer, null);
+});
+
+test("SPIKE waits for delayed firmware status before allowing the first write", async () => {
+  await withGatt(async (transport, { writes }) => {
+    const connecting = transport.connect();
+    await sleep(10);
+    assert.equal(transport.connected, false); assert.equal(transport.hubRunning, null);
+    assert.equal(writes.length, 0);
+    await connecting;
+    assert.equal(transport.hubRunning, true);
+    await transport.send({ t: "HELLO", q: 1 });
+    assert.ok(writes.length > 0);
+  }, { statusDelayMs: 35 });
+});
+
+test("SPIKE cancels connection without HELLO when notifications never deliver status", async () => {
+  await withGatt(async (transport, { writes, device }) => {
+    const ctl = controller();
+    await assert.rejects(connectReady(ctl, transport), /Không nhận được trạng thái hub/);
+    assert.equal(writes.length, 0); assert.equal(device.gatt.connected, false);
+    assert.equal(ctl.transport, null); assert.equal(ctl.state, "fault");
+  }, { notifyStatus: false, statusTimeoutMs: 25 });
+});
+
+test("SPIKE rejects cached characteristics lacking write or notify before HELLO", async () => {
+  for (const properties of [{ write: false, notify: true }, { write: true, notify: false }]) {
+    await withGatt(async (transport, { writes }) => {
+      await assert.rejects(transport.connect(), /không hỗ trợ write\/notify/);
+      assert.equal(writes.length, 0);
+    }, { properties });
+  }
+});
+
+test("SPIKE aborts status wait immediately when Bluetooth disconnects", async () => {
+  await withGatt(async (transport, { device, writes }) => {
+    const connecting = transport.connect();
+    const rejected = assert.rejects(connecting, /ngắt trước khi gửi trạng thái/);
+    await sleep(5);
+    device.gatt.connected = false;
+    device.dispatchEvent(new Event("gattserverdisconnected"));
+    await rejected; assert.equal(writes.length, 0);
+  }, { notifyStatus: false });
+});
+
+test("SPIKE reports the failing GATT fragment and never retries an uncertain write", async () => {
+  await withGatt(async (transport, { writes, device }) => {
+    await transport.connect();
+    const errors = []; transport.addEventListener("error", (event) => errors.push(event.detail.error));
+    const sending = transport.send({ v: 1, s: 7, q: 1, t: "HELLO", expected: [], team: 2026, channel: 40 });
+    const queued = transport.send({ v: 1, s: 7, q: 2, t: "RUN" });
+    await Promise.all([
+      assert.rejects(sending, /HELLO.*20 byte.*GATT Error Unknown/),
+      assert.rejects(queued, /Lỗi ghi Bluetooth/),
+    ]);
+    assert.equal(writes.length, 1); assert.equal(transport.connected, false);
+    assert.equal(device.gatt.connected, false);
+    assert.equal(errors.length, 1);
+  }, { write: async () => { throw new DOMException("GATT Error Unknown.", "NotSupportedError"); } });
+});
+
+test("SPIKE waits for consumed-input credits despite a slow hub and counter wrap", async () => {
+  let transportRef, count = 65520, buffered = 0, maxBuffered = 0;
+  const received = [], timers = [];
+  await withGatt(async (transport) => {
+    transportRef = transport;
+    try {
+      await transport.connect();
+      const hello = { v: 1, s: 7, q: 1, t: "HELLO", expected: [], team: 2026, channel: 40 };
+      await transport.send(hello);
+      hubReply(transport, { v: 1, s: 7, q: 1, t: "READY", stdinFlow: 1, inputCount: count, helloInputCount: count });
+      assert.equal(transport.stdinFlow, true);
+      const messages = [2, 3, 4].map((q) => ({ v: 1, s: 7, q, t: "PING" }));
+      messages.push({ v: 1, s: 7, q: 5, t: "STOP" });
+      await Promise.all(messages.map((message) => transport.send(message)));
+      assert.ok(maxBuffered <= 19, "GATT acceptance must not allow more input before consumption");
+      assert.deepEqual(new TextDecoder().decode(Uint8Array.from(received)).trim().split("\n").map(JSON.parse), [hello, ...messages]);
+    } finally { timers.forEach(clearTimeout); }
+  }, { write: async (packet) => {
+    if (!transportRef.stdinFlow) { count = (count + packet.length - 1) & 65535; received.push(...packet.subarray(1)); return; }
+    buffered += packet.length - 1; maxBuffered = Math.max(maxBuffered, buffered);
+    if (buffered > 63) throw new DOMException("GATT Error Unknown.", "NotSupportedError");
+    timers.push(setTimeout(() => {
+      count = (count + packet.length - 1) & 65535;
+      buffered -= packet.length - 1; received.push(...packet.subarray(1));
+      hubReply(transportRef, { v: 1, s: 7, t: "INPUT", n: count });
+    }, 65));
+  } });
+});
+
+test("SPIKE aligns credits to HELLO even when a PING was sent before delayed READY", async () => {
+  let reference, count = 120;
+  await withGatt(async (transport) => {
+    reference = transport;
+    await transport.connect();
+    await transport.send({ v: 1, s: 7, q: 1, t: "HELLO" });
+    const helloCount = count;
+    await transport.send({ v: 1, s: 7, q: 2, t: "PING" });
+    hubReply(transport, { v: 1, s: 7, t: "INPUT", n: count });
+    hubReply(transport, { v: 1, s: 7, q: 1, t: "READY", stdinFlow: 1, helloInputCount: helloCount, inputCount: count });
+    assert.equal(transport.inputBase, 120);
+    await transport.send({ v: 1, s: 7, q: 3, t: "STOP" });
+  }, { write: async (packet) => {
+    count = (count + packet.length - 1) & 65535;
+    if (reference.stdinFlow) hubReply(reference, { v: 1, s: 7, t: "INPUT", n: count });
+  } });
+});
+
+test("SPIKE times out missing input credit without repeating a fragment or queued RUN", async () => {
+  await withGatt(async (transport, { writes }) => {
+    await transport.connect();
+    transport.helloEndCount = 0;
+    transport.helloSession = 7;
+    hubReply(transport, { v: 1, s: 7, q: 1, t: "READY", stdinFlow: 1, helloInputCount: 0, inputCount: 0 });
+    const ping = transport.send({ v: 1, s: 7, q: 2, t: "PING" });
+    const run = transport.send({ v: 1, s: 7, q: 3, t: "RUN" });
+    hubReply(transport, { v: 1, s: 8, t: "INPUT", n: 19 }); // A different session cannot release the sender.
+    await Promise.all([assert.rejects(ping, /chưa xác nhận đọc/), assert.rejects(run, /Lỗi ghi Bluetooth/)]);
+    assert.equal(writes.length, 1); assert.equal(transport.connected, false);
+  }, { inputTimeoutMs: 25 });
+});
+
+test("SPIKE slow RUN input credits keep watchdog alive until ACK without extending DONE timeout", async () => {
+  let reference, slow = false, session = 0, count = 0, line = "";
+  const timers = [], faults = [];
+  await withGatt(async (transport) => {
+    reference = transport;
+    const ctl = new SpikeController(logger);
+    ctl.addEventListener("fault", (event) => faults.push(event.detail.message));
+    try {
+      await connectReady(ctl, transport);
+      clearInterval(ctl.timer); ctl.timer = null; // Deliberately no complete PING while RUN is in flight.
+      slow = true;
+      const before = performance.now();
+      await ctl.sendAction({ opcode: 101, targets: [0], timeoutMs: 10000 });
+      assert.ok(performance.now() - before > 2200, "Replay the real log's multi-second RUN transmission");
+      assert.deepEqual(faults, []); assert.equal(ctl.state, "ready");
+    } finally { timers.forEach(clearTimeout); await ctl.disconnect(); }
+  }, { write: async (packet) => {
+    count = (count + packet.length - 1) & 65535;
+    line += new TextDecoder().decode(packet.subarray(1));
+    const credit = count;
+    let end;
+    while ((end = line.indexOf("\n")) >= 0) {
+      const message = JSON.parse(line.slice(0, end)); line = line.slice(end + 1); session = message.s;
+      const common = { v: 1, s: session, q: message.q };
+      if (message.t === "HELLO") {
+        hubReply(reference, { ...common, t: "STATUS", nodes: [{ id: 0, online: true }] });
+        hubReply(reference, { ...common, t: "READY", stdinFlow: 1, hostInputLease: 1, inputCount: count, helloInputCount: count });
+      } else if (message.t === "RUN") {
+        timers.push(setTimeout(() => {
+          hubReply(reference, { ...common, t: "ACK" });
+          timers.push(setTimeout(() => hubReply(reference, { ...common, t: "DONE" }), 50));
+        }, 600));
+      } else if (message.t === "PING") hubReply(reference, { ...common, t: "PONG" });
+    }
+    const inputSession = session;
+    timers.push(setTimeout(() => hubReply(reference, { v: 1, s: inputSession, t: "INPUT", n: credit }), slow ? 400 : 0));
+  } });
+});
+
+test("SPIKE waits for transmission to finish before starting the ACK preparation deadline", async () => {
+  const ctl = controller(), hub = simulator(), send = hub.send.bind(hub);
+  let creditTimer;
+  hub.send = async (message) => {
+    if (message.t !== "RUN") return send(message);
+    creditTimer = setInterval(() => hub.dispatchEvent(new CustomEvent("inputcredit", { detail: { session: message.s } })), 30);
+    await sleep(200);
+    clearInterval(creditTimer);
+    setTimeout(() => {
+      hub.reply(message, "ACK"); hub.reply(message, "DONE");
+    }, 60);
+  };
+  try {
+    await connectReady(ctl, hub);
+    await ctl.sendAction({ opcode: 101, targets: [0], timeoutMs: 1000 });
+    assert.equal(ctl.state, "ready");
+  } finally { clearInterval(creditTimer); await ctl.disconnect(); }
+});
+
+test("SPIKE old-sequence fatal hub faults interrupt a newer in-flight RUN only once", async () => {
+  const faults = [], ctl = controller(), hub = simulator({ runMs: 500 });
+  ctl.addEventListener("fault", (event) => faults.push(event.detail.message));
+  try {
+    await connectReady(ctl, hub);
+    const running = ctl.sendAction({ ...action, targets: [0] });
+    const rejected = assert.rejects(running, /Mất tín hiệu web/);
+    ctl.receive({ v: 1, s: ctl.session, q: 1, t: "ERROR", fatal: true, message: "Mất tín hiệu web" });
+    await rejected;
+    ctl.fail(new Error("Hủy do lỗi kết nối"));
+    assert.deepEqual(faults, ["Mất tín hiệu web"]);
+    assert.equal(ctl.stateMessage, "Mất tín hiệu web");
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE duplicate, backward and other-session INPUT credits cannot renew liveness", () => {
+  const transport = new SpikeTransport(), credits = [];
+  transport.helloSession = 7; transport.helloEndCount = 0;
+  hubReply(transport, { v: 1, s: 7, q: 1, t: "READY", stdinFlow: 1, helloInputCount: 100, inputCount: 100 });
+  transport.addEventListener("inputcredit", (event) => credits.push(event.detail));
+  for (const message of [{ s: 7, n: 119 }, { s: 7, n: 119 }, { s: 7, n: 100 }, { s: 8, n: 138 }]) {
+    hubReply(transport, { v: 1, t: "INPUT", ...message });
+  }
+  assert.deepEqual(credits, [{ session: 7, count: 119 }]);
+  assert.equal(transport.hubInputCount, 119);
+});
+
+test("SPIKE rejects the old master READY from the supplied log before unlocking RUN", async () => {
+  let reference, line = "";
+  await withGatt(async (transport, { writes }) => {
+    reference = transport;
+    const ctl = new SpikeController(logger, { heartbeatMs: 1000, handshakeMs: 2000 });
+    try {
+      await ctl.connect(transport);
+      await assert.rejects(ctl.prepareMaster(), /master cũ.*slot 3/);
+      assert.equal(ctl.connected, true); assert.equal(ctl.actionEnabled, false);
+      assert.equal(ctl.timer, null); assert.equal(ctl.masterInfo.inputLease, false);
+      assert.throws(() => ctl.sendAction({ opcode: 101 }), /chưa sẵn sàng/);
+      const messages = new TextDecoder().decode(Uint8Array.from(writes.flatMap(packet => [...packet.subarray(1)]))).trim().split("\n").map(JSON.parse);
+      assert.ok(messages.every(message => message.t !== "RUN"));
+      await ctl.disconnect();
+      assert.equal(ctl.getDiagnostics().master.inputLease, false, "Keep the version evidence in exported logs after disconnect");
+    } finally { await ctl.disconnect(); }
+  }, { write: async (packet) => {
+    line += new TextDecoder().decode(packet.subarray(1));
+    if (!line.endsWith("\n")) return;
+    const hello = JSON.parse(line); line = "";
+    const count = reference.sentBytes;
+    hubReply(reference, { v: 1, s: hello.s, q: hello.q, t: "READY", stdinFlow: 1, inputCount: count, helloInputCount: count });
+  } });
+});
+
+test("SPIKE requires both master capabilities and accepts the corrected READY", async () => {
+  for (const flags of [{ stdinFlow: 1 }, { hostInputLease: 1 }, { stdinFlow: 1, hostInputLease: 1 }]) {
+    const ctl = controller(), hub = simulator(), send = hub.send.bind(hub);
+    hub.send = async message => {
+      if (message.t !== "HELLO") return send(message);
+      setTimeout(() => hub.reply(message, "READY", { ...flags, masterBuild: "spike-master-input-lease-1" }), 5);
+    };
+    try {
+      await ctl.connect(hub);
+      if (flags.stdinFlow && flags.hostInputLease) {
+        await ctl.prepareMaster();
+        assert.equal(ctl.actionEnabled, true);
+        assert.equal(ctl.getDiagnostics().master.build, "spike-master-input-lease-1");
+      } else {
+        await assert.rejects(ctl.prepareMaster(), /master cũ/);
+        assert.equal(ctl.actionEnabled, false);
+      }
+    } finally { await ctl.disconnect(); }
+  }
+});

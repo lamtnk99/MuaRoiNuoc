@@ -4,8 +4,9 @@ import os
 import time
 from collections import defaultdict, deque
 from pathlib import Path
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, File, Header, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -15,6 +16,8 @@ from . import __version__
 from .config import PROTOCOL_VERSION, get_default_config
 from .security import SESSION_COOKIE, SESSION_MAX_AGE, Session, SessionSigner, hash_password, verify_password
 from .storage import MAX_AUDIO_BYTES, AppStorage
+from .spike import build_program
+from .robots import RobotSettings
 
 
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -42,6 +45,30 @@ class GameUpdate(BaseModel):
     runLabel: str = Field(min_length=1, max_length=40)
     enabled: bool
     timeoutMs: int = Field(ge=1000, le=120000)
+
+
+SurveyChoice = Annotated[str, Field(min_length=1, max_length=300)]
+SurveyRating = Literal["1", "2", "3", "4", "5"]
+
+
+class SurveyResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    lang: Literal["vi", "en", "fr", "zh"]
+    country: SurveyChoice
+    age: SurveyChoice
+    aw1: SurveyChoice
+    lk1: SurveyRating
+    lk2: SurveyRating
+    lk3: SurveyRating
+    lk4: SurveyRating
+    lk5: SurveyRating
+    lk6: SurveyRating
+    lk7: SurveyRating
+    lk8: SurveyRating
+    lk9: SurveyRating
+    most: SurveyChoice
+    improve: str = Field(default="", max_length=2000)
 
 
 def _session(request: Request) -> Session | None:
@@ -101,15 +128,74 @@ async def health() -> dict[str, str]:
     return {"status": "ok", "appVersion": __version__, "protocolVersion": PROTOCOL_VERSION}
 
 
+@app.get("/spike", response_class=HTMLResponse)
+async def spike_page(request: Request) -> HTMLResponse:
+    return RedirectResponse(url="/admin/robots?tab=spike", status_code=303)
+
+
+@app.get("/admin/robots", response_class=HTMLResponse)
+async def robot_admin_page(request: Request) -> HTMLResponse:
+    if not _session(request):
+        return RedirectResponse(url="/?login=1&next=/admin/robots", status_code=303)
+    return templates.TemplateResponse(request=request, name="spike.html", context={"app_version": __version__})
+
+
+@app.get("/api/admin/robots")
+async def robot_settings(request: Request) -> dict:
+    _require_session(request)
+    return {"robots": storage.robot_settings()}
+
+
+@app.put("/api/admin/robots")
+async def update_robots(body: RobotSettings, request: Request, x_csrf_token: str | None = Header(default=None)) -> dict:
+    _require_csrf(request, x_csrf_token)
+    return {"robots": storage.save_robot_settings(body.model_dump())}
+
+
+@app.get("/api/spike/program")
+async def spike_program(
+    request: Request,
+    hub_id: int = Query(default=0, ge=0, le=8),
+    team: int = Query(default=2026, ge=1, le=65535),
+    channel: int = Query(default=40, ge=0, le=247),
+    ports: str = Query(default="", max_length=6),
+) -> Response:
+    _require_session(request)
+    try:
+        source = build_program(hub_id, team, channel, ports)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    role = "master" if hub_id == 0 else "satellite"
+    return Response(source, media_type="text/x-python; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="spike_{role}_{hub_id}.py"',
+        "Cache-Control": "no-store",
+    })
+
+
 @app.get("/api/default-config")
 async def default_config() -> dict:
     return get_default_config()
+
+
+@app.post("/api/survey/responses", status_code=201)
+async def submit_survey(body: SurveyResponse) -> dict:
+    storage.save_survey_response(body.model_dump())
+    return {"saved": True}
+
+
+@app.get("/api/survey/results")
+async def survey_results(request: Request) -> JSONResponse:
+    _require_session(request)
+    return JSONResponse({"rows": storage.survey_responses()}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/runtime-config")
 async def runtime_config() -> dict:
     config = get_default_config()
     config["games"] = storage.runtime_games()
+    config["robots"] = storage.robot_settings()
+    config["mailboxes"] = config["robots"]["ev3"]["mailboxes"]
+    config["timings"] = config["robots"]["ev3"]["timings"]
     config.pop("buttons", None)
     return config
 

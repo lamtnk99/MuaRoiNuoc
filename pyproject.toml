@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ev3-control-web"
-version = "2.3.2"
-description = "Website di san Hon Roi Nhan Hoa dieu khien EV3 qua Bluetooth SPP"
+version = "2.5.1"
+description = "Website Hon Roi Nhan Hoa dieu khien EV3 va nhieu SPIKE Prime qua Pybricks"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -19,6 +19,7 @@ dependencies = [
 dev = [
   "httpx>=0.28,<1",
   "pytest>=8.3,<9",
+  "mpy-cross-v6>=1.1.2,<2",
 ]
 
 [tool.setuptools]
@@ -28,7 +29,7 @@ include-package-data = true
 include = ["ev3_control_web*"]
 
 [tool.setuptools.package-data]
-ev3_control_web = ["templates/*.html", "static/*.svg", "static/*.webmanifest", "static/*.js", "static/css/*.css", "static/fonts/*", "static/js/*.js", "static/media/heritage/*"]
+ev3_control_web = ["templates/*.html", "static/*.svg", "static/*.webmanifest", "static/*.js", "static/css/*.css", "static/fonts/*", "static/js/*.js", "static/media/heritage/*", "pybricks/*.py"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

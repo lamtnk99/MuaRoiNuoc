@@ -1,0 +1,283 @@
+# This file is appended to core.py by the web download endpoint.
+import json
+from usys import stdout
+from pybricks.hubs import PrimeHub
+from pybricks.messaging import BLERadio
+from pybricks.parameters import Port, Color, Stop
+from pybricks.pupdevices import Motor
+from pybricks.tools import StopWatch, wait, read_input_byte
+
+# Replace the steps of each scene on EACH hub with its own choreography.
+# Default scenes are light/beep demonstrations and do not move any motor.
+# Supported steps:
+# ("light", "GREEN", 300), ("beep", 800, 200), ("wait", 200),
+# ("motor", "A", 120, 45)  # port, degrees/second, relative degrees
+SCENES = {
+    1: [("light", "GREEN", 300), ("beep", 600, 200)],
+    2: [("light", "BLUE", 300), ("beep", 700, 200)],
+    3: [("light", "YELLOW", 300), ("beep", 800, 200)],
+    4: [("light", "WHITE", 300), ("beep", 900, 200)],
+    5: [("light", "GREEN", 300), ("beep", 1000, 200)],
+    6: [("light", "BLUE", 300), ("beep", 1100, 200)],
+    7: [("light", "YELLOW", 300), ("beep", 1200, 200)],
+    8: [("light", "WHITE", 300), ("beep", 1300, 200)],
+}
+
+
+class PrimeDriver:
+    def __init__(self, hub):
+        self.hub = hub
+        self.motors = {}
+        self.motor_mask = 0
+        self.steps = []
+        self.current = None
+        self.until = 0
+        self.colors = {"GREEN": Color.GREEN, "BLUE": Color.BLUE, "YELLOW": Color.YELLOW,
+                       "RED": Color.RED, "WHITE": Color.WHITE, "NONE": Color.NONE}
+        for name in MOTOR_PORTS:
+            try:
+                motor = Motor(getattr(Port, name))
+                motor.control.limits(speed=600, acceleration=600, torque=150)
+                motor.brake()
+                self.motors[name] = motor
+                self.motor_mask |= 1 << (ord(name) - ord("A"))
+            except OSError:
+                # A selected but unplugged motor remains unavailable; RUN is rejected.
+                pass
+
+    def steps_for(self, command):
+        op = command["op"]
+        if op == 101:
+            return [("light", "GREEN", 400), ("light", "BLUE", 400)]
+        if op == 102:
+            return [("beep", 800, 250), ("wait", 200), ("beep", 1000, 250)]
+        if op == 103:
+            return [("motor", chr(ord("A") + command["port"]), command["speed"], command["angle"])]
+        return SCENES.get(op)
+
+    def validate(self, command):
+        steps = self.steps_for(command)
+        if not steps:
+            return 1
+        try:
+            for step in steps:
+                kind = step[0]
+                if kind == "motor":
+                    if len(step) != 4 or step[1] not in self.motors:
+                        return 2
+                    if not 30 <= step[2] <= 600 or not 0 < abs(step[3]) <= 720:
+                        return 7
+                elif kind == "light":
+                    if len(step) != 3 or step[1] not in self.colors or not 0 <= step[2] <= 120000:
+                        return 7
+                elif kind == "beep":
+                    if len(step) != 3 or not 64 <= step[1] <= 24000 or not 1 <= step[2] <= 120000:
+                        return 7
+                elif kind == "wait":
+                    if len(step) != 2 or not 0 <= step[1] <= 120000:
+                        return 7
+                else:
+                    return 7
+        except (TypeError, IndexError):
+            return 7
+        return 0
+
+    def start(self, command, now):
+        self.steps = list(self.steps_for(command))
+        self.current = None
+        self.hub.light.on(Color.GREEN)
+        return 0
+
+    def tick(self, now):
+        try:
+            if self.current:
+                if self.current[0] == "motor":
+                    motor = self.motors[self.current[1]]
+                    if motor.stalled():
+                        self.stop()
+                        return 8
+                    if not motor.done():
+                        return None
+                elif now < self.until:
+                    return None
+                if self.current[0] == "beep":
+                    self.silence()
+                self.current = None
+            if not self.steps:
+                return 0
+            step = self.steps.pop(0)
+            self.current = step
+            if step[0] == "motor":
+                # Return immediately so receiver and watchdog are always serviced.
+                self.motors[step[1]].run_angle(step[2], step[3], then=Stop.BRAKE, wait=False)
+            elif step[0] == "beep":
+                self.hub.speaker.volume(50)
+                self.hub.speaker.beep(step[1], -1)
+                self.until = now + step[2]
+            elif step[0] == "light":
+                self.hub.light.on(self.colors[step[1]])
+                self.until = now + step[2]
+            else:
+                self.until = now + step[1]
+            return None
+        except Exception:
+            self.stop()
+            return 8
+
+    def silence(self):
+        # volume() only affects samples generated by the NEXT beep on 4.0.1.
+        # A zero-duration silent beep replaces the ongoing tone and stops DAC.
+        self.hub.speaker.volume(0)
+        self.hub.speaker.beep(500, 0)
+
+    def stop(self):
+        self.steps = []
+        self.current = None
+        for motor in self.motors.values():
+            try:
+                motor.brake()
+            except OSError:
+                pass
+        self.silence()
+        self.hub.light.on(Color.RED)
+
+
+class HostOutput:
+    """Drain short stdout slices between input, motor and watchdog updates."""
+    def __init__(self):
+        self.queue = []
+        self.status = None
+        self.credit = None
+        self.current = b""
+        self.offset = 0
+
+    def push(self, message):
+        if message["t"] == "STATUS" and not message.get("initial"):
+            self.status = message  # Only the newest periodic snapshot matters.
+        elif message["t"] == "INPUT":
+            self.credit = message
+        else:
+            self.queue.append(message)
+
+    def tick(self):
+        if not self.current:
+            if self.credit:
+                message, self.credit = self.credit, None
+            elif self.queue:
+                message = self.queue.pop(0)
+            elif self.status:
+                message, self.status = self.status, None
+            else:
+                return
+            self.current = bytes("@HR " + json.dumps(message) + "\n", "utf-8")
+            self.offset = 0
+        # Never print a whole multi-hub STATUS in the receive/safety loop.
+        # Keep the active line intact; the browser reassembles UTF-8 fragments.
+        chunk = self.current[self.offset:self.offset + 32]
+        written = stdout.write(chunk)
+        self.offset += len(chunk) if written is None else written
+        if self.offset == len(self.current):
+            self.current = b""
+
+
+def run_hub():
+    hub = PrimeHub()
+    hub.display.number(HUB_ID)
+    hub.light.on(Color.YELLOW)
+    driver = PrimeDriver(hub)
+    clock = StopWatch()
+    last_radio, last_status = -100, -400
+    if HUB_ID == 0:
+        radio = BLERadio(broadcast_channel=RADIO_CHANNEL, observe_channels=[RADIO_CHANNEL + i for i in range(1, 9)])
+        coordinator = Coordinator(driver, TEAM_ID, RADIO_CHANNEL)
+        line = bytearray()
+        discard_line = False
+        input_count = 0
+        hello_count = 0
+        host_output = HostOutput()
+        was_attached = False
+        while True:
+            now = clock.time()
+            # Drain a bounded number of bytes so the safety loop cannot starve.
+            consumed = 0
+            for _ in range(256):
+                byte = read_input_byte()
+                if byte is None:
+                    break
+                input_count = (input_count + 1) & 65535
+                consumed += 1
+                if byte == 10:
+                    coordinator.host_input(now, False)
+                    if not discard_line and line:
+                        try:
+                            # Pybricks bytes/bytearray have no decode() method.
+                            message = json.loads(str(line, "utf-8"))
+                            coordinator.handle(message, now)
+                            if isinstance(message, dict) and message.get("t") == "HELLO" and coordinator.session == message.get("s"):
+                                hello_count = input_count
+                        except (ValueError, TypeError, OverflowError):
+                            coordinator.error("Invalid command JSON", now)
+                    line = bytearray()
+                    discard_line = False
+                elif not discard_line:
+                    line.append(byte)
+                    if len(line) > 512:
+                        line = bytearray()
+                        discard_line = True
+                        coordinator.error("Command line too long", now)
+            if consumed:
+                coordinator.host_input(now, bool(line) and not discard_line)
+            for identity in range(1, 9):
+                coordinator.observe(identity, read_status(radio.observe(RADIO_CHANNEL + identity), TEAM_ID, identity), now)
+            coordinator.tick(now)
+            if now - last_radio >= 100:
+                radio.broadcast(coordinator.packet())
+                last_radio = now
+            # Print only while a host is attached. Keep stdout traffic bounded.
+            attached = hub.system.info()["host_connected_ble"]
+            if attached != was_attached:
+                host_output.queue = []
+                host_output.status = None
+                host_output.credit = None
+                # Finish the old partial line before starting any fresh reply.
+                was_attached = attached
+            ready_output = any(message["t"] == "READY" for message in coordinator.outputs)
+            if ready_output:
+                last_status = now
+            elif attached and coordinator.session and now - last_status >= 400:
+                coordinator.emit("STATUS", nodes=coordinator.nodes(now))
+                last_status = now
+            outputs = coordinator.outputs
+            coordinator.outputs = []
+            if attached:
+                if consumed:
+                    host_output.push({"v": VERSION, "s": coordinator.session, "t": "INPUT", "n": input_count})
+                for message in outputs:
+                    if message["t"] == "READY":
+                        message["stdinFlow"] = 1
+                        message["hostInputLease"] = 1
+                        message["masterBuild"] = "spike-master-input-lease-1-speaker-stop-1-per-hub-motor-1"
+                        message["speakerStop"] = 1
+                        message["perHubMotor"] = 1
+                        message["inputCount"] = input_count
+                        message["helloInputCount"] = hello_count
+                    host_output.push(message)
+                host_output.tick()
+            wait(10)
+    else:
+        radio = BLERadio(broadcast_channel=RADIO_CHANNEL + HUB_ID, observe_channels=[RADIO_CHANNEL])
+        satellite = Satellite(HUB_ID, driver)
+        status_tick = 0
+        while True:
+            now = clock.time()
+            satellite.receive(read_command(radio.observe(RADIO_CHANNEL), TEAM_ID), now)
+            satellite.tick(now)
+            if now - last_radio >= 100:
+                status_tick = (status_tick + 1) % 256
+                radio.broadcast(status_bytes(HUB_ID, TEAM_ID, satellite.session, satellite.seq,
+                                             status_tick, satellite.state, satellite.error, driver.motor_mask))
+                last_radio = now
+            wait(10)
+
+
+run_hub()
