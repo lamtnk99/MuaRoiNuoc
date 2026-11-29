@@ -73,7 +73,7 @@ function fallbackConfig() {
     mailboxes: { command: "cmd", ready: "ready", ack: "ack", done: "done", error: "error" },
     opcodes: { hello: 90, heartbeat: 91, stopAll: 99 },
     timings: { baudRate: 115200, handshakeTimeoutMs: 3000, ackTimeoutMs: 1500, heartbeatIntervalMs: 500, watchdogMs: 2000 },
-    games: ["Tễu giáo đầu", "Cày cấy", "Cáo bắt vịt", "Đua thuyền", "Múa rồng", "Tứ linh hội tụ", "Chọi trâu", "Lê Lợi trả gươm"]
+    games: ["Tễu giáo đầu", "Cày cấy", "Cáo bắt vịt", "Đánh cá", "Múa rồng", "Tứ linh hội tụ", "Chọi trâu", "Lê Lợi trả gươm"]
       .map((name, index) => ({
         id: index + 1, opcode: index + 1, name, runLabel: "Chạy tích trò",
         enabled: true, timeoutMs: 30000, audio: null,
@@ -531,7 +531,6 @@ function bindController() {
 
 function activateOperator() {
   q(".operator-entry")?.remove();
-  q('#actGrid [data-operator-act]')?.removeAttribute("hidden");
   if (!state.logger) {
     state.logger = new DebugLogger();
     state.logger.addEventListener("entry", renderDebug); state.logger.addEventListener("clear", renderDebug);

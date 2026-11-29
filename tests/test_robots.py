@@ -1,4 +1,6 @@
+import sqlite3
 from copy import deepcopy
+from io import BytesIO
 
 import pytest
 from pydantic import ValidationError
@@ -20,6 +22,23 @@ def test_robot_settings_persist_independently_of_games_and_audio(tmp_path):
     reopened = AppStorage(tmp_path)
     assert reopened.robot_settings() == saved
     assert reopened.runtime_games() == original
+
+
+def test_existing_boat_race_slot_becomes_fishing_without_losing_config(tmp_path):
+    storage = AppStorage(tmp_path)
+    with sqlite3.connect(storage.db_path) as db:
+        db.execute("UPDATE games SET name = ? WHERE id = 4", ("Đua thuyền",))
+    storage.update_game(4, opcode=15, run_label="Diễn", enabled=False, timeout_ms=46000)
+    before = storage.save_audio(4, BytesIO(b"RIFF\x00\x00\x00\x00WAVE"), "scene.wav", "audio/wav")
+    robots = default_robot_settings()
+    robots["spike"]["expected"] = [1]
+    robots["spike"]["targets"]["4"] = [1]
+    storage.save_robot_settings(robots)
+
+    reopened = AppStorage(tmp_path)
+    fishing = reopened.get_game(4)
+    assert fishing == {**before, "name": "Đánh cá", "updatedAt": fishing["updatedAt"]}
+    assert reopened.robot_settings()["spike"]["targets"]["4"] == [1]
 
 
 @pytest.mark.parametrize("mutate", [

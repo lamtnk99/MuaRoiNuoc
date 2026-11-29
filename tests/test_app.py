@@ -38,7 +38,7 @@ def test_health_and_default_protocol_schema() -> None:
     client = TestClient(app)
     assert client.get("/api/health").json() == {
         "status": "ok",
-        "appVersion": "2.5.1",
+        "appVersion": "2.5.2",
         "protocolVersion": "1",
     }
     payload = client.get("/api/default-config").json()
@@ -51,6 +51,7 @@ def test_runtime_config_has_exactly_eight_games_with_default_opcodes() -> None:
     payload = TestClient(app).get("/api/runtime-config").json()
     assert [game["id"] for game in payload["games"]] == list(range(1, 9))
     assert [game["opcode"] for game in payload["games"]] == list(range(1, 9))
+    assert payload["games"][3]["name"] == "Đánh cá"
     assert "buttons" not in payload
 
 

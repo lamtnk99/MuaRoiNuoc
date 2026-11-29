@@ -16,7 +16,7 @@ GAME_NAMES = (
     "Tễu giáo đầu",
     "Cày cấy",
     "Cáo bắt vịt",
-    "Đua thuyền",
+    "Đánh cá",
     "Múa rồng",
     "Tứ linh hội tụ",
     "Chọi trâu",
@@ -120,6 +120,11 @@ class AppStorage:
                     """,
                     (game_id, game_id, name, "Chạy tích trò", utc_now()),
                 )
+            # Retain the existing scene ID and its audio and robot settings.
+            db.execute(
+                "UPDATE games SET name = ?, updated_at = ? WHERE id = 4 AND name = ?",
+                (GAME_NAMES[3], utc_now(), "Đua thuyền"),
+            )
             db.execute("PRAGMA optimize")
             db.execute("CREATE TABLE IF NOT EXISTS app_settings (name TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL)")
             db.execute("""

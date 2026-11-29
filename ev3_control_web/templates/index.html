@@ -1715,9 +1715,7 @@ var ACTS = [
   {id:"choitrau", n:"Chọi trâu", s:"Sắc màu lễ hội đặc trưng của Hải Phòng.", img:"/static/media/heritage/cc2e2ec79b7777a1.jpg",
    f:["Hai ông trâu chiến mang số hiệu","Lao vào nhau, khóa sừng, giằng co rồi tách ra","Trống trận và tiếng reo hò","Lễ hội chọi trâu Đồ Sơn đưa xuống mặt nước","Trò gắn riêng với Hải Phòng, đòi hỏi hai người điều khiển ăn khớp từng nhịp"]},
   {id:"leloi", n:"Lê Lợi trả gươm", s:"Lịch sử được kể bằng ngôn ngữ sân khấu dân gian.", img:"/static/media/heritage/a09e417b422063e3.jpg",
-   f:["Vua Lê Lợi, rùa vàng, thanh gươm","Thuyền ra giữa hồ, rùa nổi lên nhận gươm","Nhạc chèo trầm, dứt khoát","Truyền thuyết hồ Hoàn Kiếm","Rối nước không chỉ kể chuyện làng, mà còn kể cả lịch sử dân tộc"]},
-  {id:"duathuyen", n:"Đua thuyền", s:"Không khí hội hè và tinh thần cộng đồng.", img:"/static/media/heritage/af8b27776623238f.jpg",
-   f:["Hai đội chèo trên thuyền dài","Thuyền lao song song, mái chèo khua đều","Trống thúc tăng dần theo tốc độ","Tinh thần đồng đội của làng","Trò đòi hỏi nhiều người điều khiển phối hợp cùng một nhịp"]}
+   f:["Vua Lê Lợi, rùa vàng, thanh gươm","Thuyền ra giữa hồ, rùa nổi lên nhận gươm","Nhạc chèo trầm, dứt khoát","Truyền thuyết hồ Hoàn Kiếm","Rối nước không chỉ kể chuyện làng, mà còn kể cả lịch sử dân tộc"]}
 ];
 
 /* ========== reveal on scroll ========== */
@@ -1736,7 +1734,7 @@ var ACTS = [
   var grid=document.getElementById('actGrid'), det=document.getElementById('actDetail');
   var KEYS=['g73','g74','g75','g76','g77'];
   var cards=[], open=-1;
-  var gameIds={teu:1,caycay:2,batvit:3,duathuyen:4,muarong:5,tulinh:6,choitrau:7,leloi:8};
+  var gameIds={teu:1,caycay:2,batvit:3,danhca:4,muarong:5,tulinh:6,choitrau:7,leloi:8};
 
   function cols(){
     var t=getComputedStyle(grid).gridTemplateColumns||'';
@@ -1775,7 +1773,6 @@ var ACTS = [
     b.className='actcard'; b.type='button'; b.setAttribute('aria-expanded','false');
     b.dataset.actId=a.id;
     if(gameIds[a.id]) b.dataset.gameId=gameIds[a.id];
-    if(a.id==='duathuyen'){b.dataset.operatorAct=''; b.hidden=true}
     b.innerHTML='<span class="ph"><img src="'+a.img+'" alt="'+A(a.id,'n')+'" loading="lazy">'+(a.cr?'<span class="cr">'+T('cr0')+' '+a.cr+'</span>':'')+'</span>'+
       '<span class="tx"><h3>'+A(a.id,'n')+'</h3><p class="s">'+A(a.id,'s')+'</p><span class="more">'+T('g59')+'</span></span>';
     b.addEventListener('click',function(){ if(open===i) close(); else show(i); });

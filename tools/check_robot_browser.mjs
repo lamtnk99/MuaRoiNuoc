@@ -67,6 +67,8 @@ try {
   await page.locator('#hub-config input[data-hub="1"][value="B"]').check();
   await page.locator('#game-targets input[data-game="1"][value="0"]').uncheck();
   await page.locator('#game-targets input[data-game="1"][value="1"]').check();
+  await page.locator('#game-targets input[data-game="4"][value="0"]').uncheck();
+  await page.locator('#game-targets input[data-game="4"][value="1"]').check();
   assert.ok((await page.locator("#targets-save-status").textContent()).includes("Bản nháp"));
   const beforeSave = await (await context.request.get(base + "/api/runtime-config")).json();
   assert.deepEqual(beforeSave.robots.spike.targets["1"], [0]);
@@ -165,7 +167,12 @@ try {
   const samples = 8000 * 2, wav = Buffer.alloc(44 + samples * 2);
   wav.write("RIFF"); wav.writeUInt32LE(wav.length - 8, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16);
   wav.writeUInt16LE(1, 20); wav.writeUInt16LE(1, 22); wav.writeUInt32LE(8000, 24); wav.writeUInt32LE(16000, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34); wav.write("data", 36); wav.writeUInt32LE(samples * 2, 40);
-  const audioUpload = await context.request.post(base + "/api/admin/games/1/audio", { headers: { "X-CSRF-Token": csrf }, multipart: { audio: { name: "qa.wav", mimeType: "audio/wav", buffer: wav } } });
+  const fishingConfig = await context.request.put(base + "/api/admin/games/4", {
+    headers: { "X-CSRF-Token": csrf },
+    data: { opcode: 15, runLabel: "Diễn Đánh cá", enabled: true, timeoutMs: 30000 },
+  });
+  assert.ok(fishingConfig.ok());
+  const audioUpload = await context.request.post(base + "/api/admin/games/4/audio", { headers: { "X-CSRF-Token": csrf }, multipart: { audio: { name: "qa.wav", mimeType: "audio/wav", buffer: wav } } });
   assert.ok(audioUpload.ok());
   await page.goto(base + "/");
   await page.waitForFunction(() => globalThis.ev3Control?.platform === "spike");
@@ -178,13 +185,13 @@ try {
   await page.locator(".op-more summary").click(); await page.locator(".simulate").click();
   assert.equal(await page.locator(".prepare").isEnabled(), true);
   await page.locator(".prepare").click(); await page.waitForFunction(() => globalThis.ev3Control.state === "ready");
-  await page.locator('[data-act-id="danhca"]').click();
-  assert.equal(await page.locator("#actDetail .act-run").count(), 0);
-  await page.locator('[data-act-id="duathuyen"]').click();
-  assert.equal(await page.locator('[data-act-id="duathuyen"]').getAttribute("data-game-id"), "4");
-  await page.locator("#actDetail .act-run").waitFor();
-  await page.locator("#actGrid .actcard").first().click();
+  assert.equal(await page.locator('#actGrid .actcard').count(), 8);
+  assert.equal(await page.locator('[data-act-id="duathuyen"]').count(), 0);
+  const fishingCard = page.locator('[data-act-id="danhca"]');
+  assert.equal(await fishingCard.getAttribute("data-game-id"), "4");
+  await fishingCard.click();
   await page.locator(".act-run").waitFor();
+  assert.equal(await page.locator(".act-run").textContent(), "Diễn Đánh cá");
   assert.equal((await page.locator(".act-targets").textContent()).trim(), "Não tham gia: 1");
   assert.ok(await page.locator(".platform").isDisabled());
   await page.screenshot({ path: path.join(process.env.QA_OUTPUT, "robot_performance_preview.png") });
@@ -199,7 +206,9 @@ try {
   await page.waitForFunction(() => Boolean(document.querySelector(".act-status.complete")));
   await page.locator(".debug").click();
   const events = await page.locator(".log-table tbody tr").evaluateAll((rows) => rows.map((r) => ({ direction: r.children[1].textContent, event: r.children[2].textContent, detail: r.children[3].textContent })));
-  const run = events.find((e) => e.direction === "TX" && e.event === "RUN"); assert.deepEqual(JSON.parse(run.detail).targets, [1]);
+  const run = JSON.parse(events.find((e) => e.direction === "TX" && e.event === "RUN").detail);
+  assert.equal(run.op, 15);
+  assert.deepEqual(run.targets, [1]);
   const ackIndex = events.findIndex((e) => e.direction === "RX" && e.event === "ACK");
   const audioIndex = events.findIndex((e) => e.event === "audio-start"); assert.ok(ackIndex >= 0 && audioIndex > ackIndex);
   assert.ok(events.some((e) => e.event === "audio-ended"));
