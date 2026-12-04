@@ -28,18 +28,34 @@ try {
   await publicPage.locator("#svTab2").click();
   await publicPage.locator("#gB").waitFor();
   assert.equal((await publicPage.locator("#gB").textContent()).trim(), "Sign in");
-  assert.equal((await visitor.request.get(base + "/api/survey/results")).status(), 401);
+  assert.equal((await visitor.request.get(base + "/api/survey/results?version=2")).status(), 401);
+  await publicPage.locator("#langToggle").click();
+  await publicPage.locator('#langSel [data-lang="es"]').click();
+  assert.equal(await publicPage.locator("html").getAttribute("lang"), "es");
+  await publicPage.locator("#gB", { hasText: "Iniciar sesión" }).waitFor();
+  assert.match(await publicPage.locator("#svTitle").textContent(), /Tras la experiencia/);
   await publicPage.locator("#svTab1").click();
   const survey = publicPage.locator("#svForm");
-  await survey.locator('[name="country"]').selectOption({ value: "Vietnam" });
-  for (const name of ["age", "aw1", "most", ...Array.from({ length: 9 }, (_, i) => `lk${i + 1}`)]) {
+  await survey.locator('[name="country"]').selectOption({ value: "Spain" });
+  for (const name of ["age", "pre"]) {
     await survey.locator(`[name="${name}"]`).first().check();
   }
-  await survey.locator('[name="improve"]').fill("Browser QA response");
+  await survey.locator('[name="post"][value="Advanced knowledge"]').check();
+  for (const name of ["ef1", "ef2", "ef3", "ef4"]) {
+    await survey.locator(`[name="${name}"][value="4"]`).check();
+  }
+  const next = survey.locator('[name="next"]');
+  await next.first().check();
+  await next.last().check();
+  assert.equal(await next.first().isChecked(), false);
+  await next.first().check();
+  assert.equal(await next.last().isChecked(), false);
   const submission = publicPage.waitForResponse((response) => response.url().endsWith("/api/survey/responses"));
   await survey.locator('button[type="submit"]').click();
   assert.equal((await submission).status(), 201);
   await publicPage.locator(".sv-done").waitFor();
+  await publicPage.reload();
+  assert.equal(await publicPage.locator("html").getAttribute("lang"), "es");
   assert.ok(await publicPage.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   assert.deepEqual(visitorErrors, []);
   const context = await browser.newContext({ viewport: { width: 1440, height: 960 } });
@@ -53,7 +69,7 @@ try {
   await publicPage.locator("#gB").click();
   await publicPage.locator('.op-dialog[open] [name="password"]').fill("robot-browser-qa-only");
   await publicPage.locator(".op-dialog[open] .login-submit").click();
-  await publicPage.locator("#out .rv-tx", { hasText: "Browser QA response" }).waitFor();
+  await publicPage.getByRole("heading", { name: "Resultados clave" }).waitFor();
   assert.deepEqual(visitorErrors, []);
   await visitor.close();
   const page = await context.newPage(); const errors = [];
@@ -182,11 +198,20 @@ try {
   assert.ok(audioUpload.ok());
   await page.goto(base + "/");
   await page.waitForFunction(() => globalThis.ev3Control?.platform === "spike");
-  const results = await context.request.get(base + "/api/survey/results");
+  const previous = { lang: "vi", country: "Vietnam", age: "20–25 years old", aw1: "Never heard of it", most: "Images and archive material" };
+  for (let i = 1; i <= 9; i++) previous[`lk${i}`] = "4";
+  assert.equal((await context.request.post(base + "/api/survey/responses", { data: previous })).status(), 201);
+  const archived = await context.request.get(base + "/api/survey/results");
+  assert.deepEqual((await archived.json()).rows.map(row => row.aw1), [previous.aw1]);
+  const results = await context.request.get(base + "/api/survey/results?version=2");
   assert.equal(results.headers()["cache-control"], "no-store");
-  assert.equal((await results.json()).rows[0].improve, "Browser QA response");
+  const { rows } = await results.json();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].lang, "es");
+  assert.equal(rows[0].post, "Advanced knowledge");
   await page.locator("#svTab2").click();
-  await page.locator("#out .rv-tx", { hasText: "Browser QA response" }).waitFor();
+  await page.locator("#out .rv-hl").last().waitFor();
+  assert.deepEqual(await page.locator("#out .rv-hl b").allTextContents(), ["100%", "100%", "100%", "100%", "100%", "1.0 → 4.0"]);
   await page.locator("#svTab1").click();
   await page.locator(".op-more summary").click(); await page.locator(".simulate").click();
   assert.equal(await page.locator(".prepare").isEnabled(), true);

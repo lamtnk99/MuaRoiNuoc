@@ -50,6 +50,7 @@ class GameUpdate(BaseModel):
 
 SurveyChoice = Annotated[str, Field(min_length=1, max_length=300)]
 SurveyRating = Literal["1", "2", "3", "4", "5"]
+SurveyKnowledge = Literal["No knowledge", "Limited knowledge", "Basic knowledge", "Advanced knowledge", "In-depth knowledge"]
 
 
 class SurveyResponse(BaseModel):
@@ -70,6 +71,21 @@ class SurveyResponse(BaseModel):
     lk9: SurveyRating
     most: SurveyChoice
     improve: str = Field(default="", max_length=2000)
+
+
+class ExperienceSurveyResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    lang: Literal["vi", "en", "fr", "zh", "es"]
+    country: SurveyChoice
+    age: SurveyChoice
+    pre: SurveyKnowledge
+    post: SurveyKnowledge
+    ef1: SurveyRating
+    ef2: SurveyRating
+    ef3: SurveyRating
+    ef4: SurveyRating
+    next: SurveyChoice
 
 
 def _session(request: Request) -> Session | None:
@@ -179,15 +195,15 @@ async def default_config() -> dict:
 
 
 @app.post("/api/survey/responses", status_code=201)
-async def submit_survey(body: SurveyResponse) -> dict:
+async def submit_survey(body: SurveyResponse | ExperienceSurveyResponse) -> dict:
     storage.save_survey_response(body.model_dump())
     return {"saved": True}
 
 
 @app.get("/api/survey/results")
-async def survey_results(request: Request) -> JSONResponse:
+async def survey_results(request: Request, version: Annotated[int, Query(ge=1, le=2)] = 1) -> JSONResponse:
     _require_session(request)
-    return JSONResponse({"rows": storage.survey_responses()}, headers={"Cache-Control": "no-store"})
+    return JSONResponse({"rows": storage.survey_responses(version)}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/runtime-config")

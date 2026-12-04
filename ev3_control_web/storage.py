@@ -139,9 +139,15 @@ class AppStorage:
             db.execute("INSERT INTO survey_responses (answers, created_at) VALUES (?, ?)",
                        (json.dumps(answers, ensure_ascii=False), utc_now()))
 
-    def survey_responses(self) -> list[dict[str, str]]:
+    def survey_responses(self, version: int = 1) -> list[dict[str, str]]:
         with self._lock, self._connect() as db:
-            rows = db.execute("SELECT answers, created_at FROM survey_responses ORDER BY id DESC").fetchall()
+            # Only the experience questionnaire has a required pre-experience answer.
+            rows = db.execute(
+                """SELECT answers, created_at FROM survey_responses
+                   WHERE (json_type(answers, '$.pre') IS NOT NULL) = ?
+                   ORDER BY id DESC""",
+                (version == 2,),
+            ).fetchall()
         return [{**json.loads(row["answers"]), "created_at": row["created_at"]} for row in rows]
 
     def robot_settings(self) -> dict:
