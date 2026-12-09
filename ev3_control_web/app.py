@@ -115,6 +115,11 @@ class SpikeFaultReport(BaseModel):
     running: bool | None
     heartbeat_age_ms: int | None = Field(ge=0)
     stdout_age_ms: int | None = Field(ge=0)
+    watchdog_ms: int | None = Field(default=None, ge=0, le=10000)
+    host_lease_ms: int | None = Field(default=None, ge=1800, le=3000)
+    ping_age_ms: int | None = Field(default=None, ge=0)
+    transport_version: int | None = Field(default=None, ge=1)
+    dropped_status: int | None = Field(default=None, ge=0)
     expected: list[Annotated[int, Field(ge=1, le=8)]] = Field(max_length=8)
     counters: dict[Literal["sent", "read", "expected"], int] = Field(max_length=3)
     wire: str = Field(max_length=420)
@@ -153,7 +158,7 @@ def _secure_cookie(request: Request) -> bool:
 async def record_spike_fault(body: SpikeFaultReport, request: Request, x_csrf_token: str | None = Header(default=None)) -> dict:
     _require_csrf(request, x_csrf_token)
     incident_id = uuid4().hex[:12]
-    logging.getLogger("uvicorn.error").warning("SPIKE_FAULT id=%s %s", incident_id, body.model_dump_json())
+    logging.getLogger("uvicorn.error").warning("SPIKE_FAULT id=%s %s", incident_id, body.model_dump_json(exclude_unset=True))
     return {"id": incident_id}
 
 

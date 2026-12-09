@@ -5,6 +5,9 @@ const emit = (target, type, detail) => target.dispatchEvent(new CustomEvent(type
 const STDIN_PACKET_BYTES = 20;
 const STDIN_GAP_MS = 20;
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Recognize the flat header before the nodes array, even if the array was
+// truncated. Commands and acknowledgements never match this telemetry shape.
+const STATUS_HEADER = /^@HR \{((?:\s*"(?:s|q|v)"\s*:\s*\d+\s*,|\s*"t"\s*:\s*"STATUS"\s*,){2,4})\s*"nodes"\s*:\s*\[/;
 
 // Pybricks profile >= 1.3: command 6 writes stdin; event 1 carries stdout.
 export class SpikeTransport extends EventTarget {
@@ -35,6 +38,7 @@ export class SpikeTransport extends EventTarget {
     this.decoder = new TextDecoder();
     this.buffer = "";
     this.lastStdoutAt = null;
+    this.droppedStatus = 0;
     this.onNotification = (event) => this.receive(event.target.value);
     this.onDisconnect = () => this.closed("SPIKE đã mất kết nối Bluetooth");
   }
@@ -159,9 +163,11 @@ export class SpikeTransport extends EventTarget {
       let message;
       try { message = JSON.parse(line.slice(4)); } catch { /* handled below */ }
       if (!message || typeof message !== "object" || Array.isArray(message)) {
+        if (this.discardBrokenStatus(line)) continue;
         this.invalidStdout("BAD_JSON", "Phản hồi JSON của SPIKE không hợp lệ", line);
         continue;
       }
+      if (this.helloSession != null && Number.isInteger(message.s) && message.s !== this.helloSession) continue;
       if (message.v === 1 && message.t === "INPUT" && Number.isInteger(message.n) && message.n >= 0 && message.n <= 65535) {
         this.lastInput = message;
         if (this.stdinFlow && message.s === this.flowSession) {
@@ -184,6 +190,20 @@ export class SpikeTransport extends EventTarget {
       }
       emit(this, "message", message);
     }
+  }
+
+  discardBrokenStatus(line) {
+    const match = STATUS_HEADER.exec(line);
+    // If another frame header is present the line may contain control data.
+    if (!match || this.helloSession == null || line.includes("@HR ", 4)) return false;
+    let header;
+    try { header = JSON.parse(`{${match[1].slice(0, -1)}}`); } catch { return false; }
+    if (header.t !== "STATUS" || !Number.isInteger(header.s) || header.s <= 0 || header.s > 1073741823) return false;
+    const stale = header.s !== this.helloSession;
+    this.droppedStatus += 1;
+    emit(this, "log", { direction: "RX", event: stale ? "STALE_STATUS_DROPPED" : "STATUS_DROPPED",
+      message: line.slice(0, 420) });
+    return true;
   }
 
   invalidStdout(code, message, line) {
@@ -243,6 +263,7 @@ export class SpikeTransport extends EventTarget {
             // from the previous session. Start assembling stdout again here.
             this.buffer = "";
             this.decoder = new TextDecoder();
+            this.droppedStatus = 0;
             this.helloEndCount = (this.sentBytes + item.bytes.length) & 65535;
             this.helloSession = item.session;
             this.stdinFlow = false; this.flowSession = null; this.lastInput = null;
@@ -298,8 +319,8 @@ export class SpikeTransport extends EventTarget {
     this.gattProperties = null;
     this.stdinFlow = false; this.flowSession = null; this.lastInput = null;
     this.sentBytes = 0; this.helloEndCount = null; this.helloSession = null;
-    this.buffer = ""; this.decoder = new TextDecoder(); this.lastStdoutAt = null;
+    this.buffer = ""; this.decoder = new TextDecoder(); this.lastStdoutAt = null; this.droppedStatus = 0;
   }
 
-  getDiagnostics() { return { transportVersion: 14, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length, sentBytes: this.sentBytes, hubInputCount: this.hubInputCount, stdoutAgeMs: this.lastStdoutAt === null ? null : Date.now() - this.lastStdoutAt }; }
+  getDiagnostics() { return { transportVersion: 16, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length, sentBytes: this.sentBytes, hubInputCount: this.hubInputCount, droppedStatus: this.droppedStatus, stdoutAgeMs: this.lastStdoutAt === null ? null : Date.now() - this.lastStdoutAt }; }
 }

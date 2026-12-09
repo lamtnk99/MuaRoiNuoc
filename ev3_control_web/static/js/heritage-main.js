@@ -5,9 +5,9 @@ import { SequenceCounter } from "./protocol.js";
 import { waitForPerformanceCompletion } from "./performance.js";
 import { SimulatorTransport } from "./simulator.js";
 import { SerialSelectionMode, SerialTransport } from "./transport.js";
-import { SpikeController } from "./spike-controller.js?v=spike-15";
-import { SpikeTransport } from "./spike-transport.js?v=spike-14";
-import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-15";
+import { SpikeController } from "./spike-controller.js?v=spike-16";
+import { SpikeTransport } from "./spike-transport.js?v=spike-16";
+import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-16";
 import { SpikeSimulator } from "./spike-simulator.js?v=spike-13";
 import { defaultRobots, targetsForGame } from "./robot-config.js?v=robot-1";
 

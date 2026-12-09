@@ -1,6 +1,7 @@
 const PROTOCOL_EVENTS = new Set([
   "BLE", "HUB_STATUS", "START_PROGRAM", "HELLO", "READY", "RUN", "ACK", "DONE", "STOP", "ERROR",
   "GATT_WRITE", "STDIN_FLOW", "BAD_JSON", "STDOUT_OVERFLOW", "PING", "PONG",
+  "STALE_STATUS_DROPPED", "STATUS_DROPPED",
 ]);
 
 const clip = (value, size) => String(value ?? "").slice(0, size);
@@ -26,6 +27,9 @@ export function bindSpikeFaultReports(controller, source, getCsrfToken) {
       master_build: clip(diagnostics.master?.build, 80), slot: diagnostics.hubStatus?.selectedSlot ?? null,
       running: diagnostics.hubRunning ?? null,
       heartbeat_age_ms: age(diagnostics.heartbeatAgeMs), stdout_age_ms: age(diagnostics.stdoutAgeMs),
+      watchdog_ms: diagnostics.watchdogMs, host_lease_ms: diagnostics.master?.hostLeaseMs ?? null,
+      ping_age_ms: age(diagnostics.lastPingAgeMs), transport_version: diagnostics.transportVersion,
+      dropped_status: diagnostics.droppedStatus,
       expected: diagnostics.expected ?? [], wire: clip(detail.wire, 420), recent,
       counters: { sent: diagnostics.sentBytes, read: diagnostics.hubInputCount, expected: detail.expectedCredit },
     };

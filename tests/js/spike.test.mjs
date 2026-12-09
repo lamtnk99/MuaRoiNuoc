@@ -338,6 +338,31 @@ test("SPIKE re-preparing on the same link discards the previous incomplete stdou
   assert.deepEqual(messages, [{ v: 1, s: 2, q: 1, t: "READY" }]);
 });
 
+test("SPIKE discards the truncated STATUS from the reported previous session and waits for current READY", async () => {
+  const ctl = new SpikeController(new DebugLogger()), transport = new SpikeTransport();
+  transport.connect = async () => { transport.connected = true; transport.hubRunning = true; };
+  transport.characteristic = new EventTarget();
+  transport.characteristic.writeValueWithResponse = async () => {};
+  const receive = (line) => transport.receive(new DataView(Uint8Array.of(1, ...new TextEncoder().encode(line + "\n")).buffer));
+  try {
+    await ctl.connect(transport, { expected: [1] });
+    const preparing = ctl.prepareMaster();
+    const stale = '@HR {"q": 1, "s": 922348878, "t": "STATUS", "nodes": [{"state": "stopped", "id": 0, "error": 0, "online": true, "motorMask": 63}, {"state": "stopped", "id": 1, orMask": 59}], "v": 1}';
+    receive(stale);
+    receive(stale.replace("922348878", String(ctl.session)));
+    receive('@HR {"v":1,"s":922348878,"t":"INPUT","n":400}');
+    assert.equal(transport.lastInput, null);
+    assert.equal(ctl.state, "handshaking");
+    assert.equal(ctl.actionEnabled, false);
+    assert.equal(transport.droppedStatus, 2);
+    receive(`@HR {"v":1,"s":${ctl.session},"q":1,"t":"READY","stdinFlow":1,"hostInputLease":1,"hostLeaseMs":3000,"inputCount":0,"helloInputCount":0}`);
+    await preparing;
+    assert.equal(ctl.getDiagnostics().watchdogMs, 3400);
+    receive(`@HR {"v":1,"s":${ctl.session},"q":9,"t":"DONE"`);
+    assert.equal(ctl.state, "fault");
+  } finally { await ctl.disconnect(); }
+});
+
 test("SPIKE serializes fragmented GATT writes and gives STOP priority between lines", async () => {
   const transport = new SpikeTransport(), writes = [];
   transport.connected = true; transport.maxWrite = 12;

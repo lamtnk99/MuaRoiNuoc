@@ -203,9 +203,7 @@ export class SpikeController extends EventTarget {
   heartbeat() {
     if (!this.connected || !["handshaking", "ready", "sending", "running", "stopping"].includes(this.state)) return;
     const now = Date.now();
-    const hostLeaseMs = this.masterInfo?.hostLeaseMs;
-    const watchdogMs = hostLeaseMs ? Math.max(this.timings.watchdogMs, hostLeaseMs + this.timings.heartbeatMs) : this.timings.watchdogMs;
-    if (now - this.lastReply > watchdogMs) { this.fail(new Error("Mất phản hồi não chính. Các não sẽ tự dừng khi hết tín hiệu."), "fault", { code: "HEARTBEAT_TIMEOUT" }); return; }
+    if (now - this.lastReply > this.watchdogMs) { this.fail(new Error("Mất phản hồi não chính. Các não sẽ tự dừng khi hết tín hiệu."), "fault", { code: "HEARTBEAT_TIMEOUT" }); return; }
     if (this.heartbeatQueued) return;
     let q;
     try { q = this.nextSequence(); } catch { return; }
@@ -244,5 +242,10 @@ export class SpikeController extends EventTarget {
     this.setState("disconnected", "Đã ngắt kết nối. Kết nối Bluetooth rồi chạy master / nhận READY.");
     emit(this, "nodes", { nodes: [] });
   }
-  getDiagnostics() { return { state: this.state, session: this.session, sequence: this.q, heartbeatAgeMs: Date.now() - this.lastReply, expected: this.expected, master: this.masterInfo, ...this.transport?.getDiagnostics?.() }; }
+  get watchdogMs() {
+    const hostLeaseMs = this.masterInfo?.hostLeaseMs;
+    return hostLeaseMs ? Math.max(this.timings.watchdogMs, hostLeaseMs + this.timings.heartbeatMs) : this.timings.watchdogMs;
+  }
+
+  getDiagnostics() { return { state: this.state, session: this.session, sequence: this.q, heartbeatAgeMs: Date.now() - this.lastReply, watchdogMs: this.watchdogMs, lastPingAgeMs: Date.now() - this.lastPingAt, expected: this.expected, master: this.masterInfo, ...this.transport?.getDiagnostics?.() }; }
 }
