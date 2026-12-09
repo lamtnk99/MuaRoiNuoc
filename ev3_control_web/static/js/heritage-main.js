@@ -5,9 +5,9 @@ import { SequenceCounter } from "./protocol.js";
 import { waitForPerformanceCompletion } from "./performance.js";
 import { SimulatorTransport } from "./simulator.js";
 import { SerialSelectionMode, SerialTransport } from "./transport.js";
-import { SpikeController } from "./spike-controller.js?v=spike-20";
-import { SpikeTransport } from "./spike-transport.js?v=spike-20";
-import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-20";
+import { SpikeController } from "./spike-controller.js?v=spike-21";
+import { SpikeTransport } from "./spike-transport.js?v=spike-21";
+import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-21";
 import { SpikeSimulator } from "./spike-simulator.js?v=spike-13";
 import { defaultRobots, targetsForGame } from "./robot-config.js?v=robot-1";
 
@@ -254,6 +254,9 @@ function createToolbar() {
 function controllerPresentation() {
   if (!state.controller) return ["Chưa kết nối", "Kết nối robot để chuẩn bị buổi diễn", "disconnected"];
   if (state.performanceRunning && state.preparingAudio) return ["Đang chuẩn bị", "Đang chuẩn bị audio trước khi gửi lệnh", "sending"];
+  if (state.controller.state === "autonomous") {
+    return ["Đã giao bài cho hai hub", state.controller.stateMessage, state.performanceRunning ? "running" : "disconnected"];
+  }
   if (state.performanceRunning && state.robotDone && !state.audioDone) return ["Đang phát audio", "Robot đã hoàn thành · Chờ audio kết thúc", "running"];
   if (state.performanceRunning && state.audioDone && !state.robotDone) return ["Robot đang chạy", "Audio đã hết · Chờ robot gửi DONE", "running"];
   const map = {
@@ -294,6 +297,7 @@ function renderOperator() {
   q(".connect-com", state.toolbar).disabled = connectionBusy || state.performanceRunning;
   q(".disconnect", state.toolbar).hidden = !hasTransport;
   q(".stop", state.toolbar).disabled = !state.controller.stopEnabled && !state.performanceRunning;
+  q(".stop", state.toolbar).textContent = state.controller.state === "autonomous" ? "Dừng nhạc" : "Dừng khẩn cấp";
   q(".simulate", state.toolbar).disabled = hasTransport || state.performanceRunning;
   const nodes = q(".robot-nodes", state.toolbar); nodes.hidden = !spike;
   if (spike) {
@@ -313,6 +317,7 @@ function gameStatus(game) {
   const isCurrent = state.currentGameId === game.id;
   if (isCurrent && controller) {
     if (state.performanceRunning && state.preparingAudio) return ["Đang chuẩn bị audio", "sending"];
+    if (controller.state === "autonomous" && state.performanceRunning) return ["Hai hub tự chạy · Dừng robot bằng trái + phải trên Hub 1", "running"];
     if (state.performanceRunning && state.robotDone && !state.audioDone) return ["Robot đã xong · Audio đang phát", "running"];
     if (state.performanceRunning && state.audioDone && !state.robotDone) return ["Audio đã hết · Robot đang chạy", "running"];
     if (controller.state === ControllerState.SENDING) return ["Đang gửi, chờ ACK", "sending"];
@@ -322,6 +327,7 @@ function gameStatus(game) {
   }
   const result = state.lastResults.get(game.id);
   if (result?.status === "complete") return ["Đã chạy thành công", "complete"];
+  if (result?.status === "handed-off") return ["Đã giao bài · Kiểm tra kết thúc tại robot", "ready"];
   if (result?.status === "stopped") return ["Đã dừng", "fault"];
   if (result?.status === "fault") return [result.message || "Chạy thất bại", "fault"];
   if (controller?.state === ControllerState.READY) return ["Sẵn sàng chạy", "ready"];
@@ -347,24 +353,30 @@ function renderActOperator() {
   }
   let [label, variant] = gameStatus(game);
   let participantsReady = true;
+  let autonomousAvailable = false;
   if (state.platform === "spike" && state.controller.actionEnabled && !state.performanceRunning) {
     try {
-      const missing = targetsForGame(state.config.robots, game.id).filter((id) => !state.controller.nodes.some((node) => node.id === id && node.online));
+      const targets = targetsForGame(state.config.robots, game.id);
+      const missing = targets.filter((id) => !state.controller.nodes.some((node) => node.id === id && node.online));
       if (missing.length) { participantsReady = false; label = `Chờ não: ${missing.join(", ")}`; variant = "fault"; }
+      autonomousAvailable = participantsReady && targets.length === 2 && targets.includes(0) && targets.includes(1) &&
+        state.controller.masterInfo?.autonomousOps?.includes(game.opcode);
     } catch (error) { participantsReady = false; label = error.message; variant = "fault"; }
   }
   const disabled = !state.controller.actionEnabled || state.performanceRunning || !participantsReady;
   const running = state.currentGameId === game.id && state.performanceRunning;
-  const oldWarning = q(".audio-warning", panel)?.textContent || "";
+  const oldWarning = q(".act-audio-warning", panel)?.textContent || "";
   panel.innerHTML = `
     ${state.platform === "spike" ? `<div class="act-targets">Não tham gia: ${escapeHtml((state.config.robots.spike.targets[game.id] || []).join(", "))}</div>` : ""}
     <div class="act-status ${variant}"><i></i><span>${escapeHtml(label)}</span></div>
     <button class="act-run ${running ? "running" : ""}" type="button" ${disabled ? "disabled" : ""}>${escapeHtml(game.runLabel)}</button>
-    <div class="audio-warning">${escapeHtml(oldWarning)}</div>`;
+    ${autonomousAvailable ? '<button class="op-btn act-run-autonomous" type="button" aria-describedby="spike-autonomous-hint">Chạy tự chủ</button><div id="spike-autonomous-hint" class="audio-warning">Chế độ tự chủ: nhấn trái + phải trên Hub 1 để dừng robot.</div>' : ""}
+    <div class="audio-warning act-audio-warning">${escapeHtml(oldWarning)}</div>`;
   q(".act-run", panel).addEventListener("click", () => runGame(game, panel));
+  q(".act-run-autonomous", panel)?.addEventListener("click", () => runGame(game, panel, true));
 }
 
-async function runGame(game, panel) {
+async function runGame(game, panel, autonomous = false) {
   if (!state.controller?.actionEnabled || state.performanceRunning) return;
   if (state.platform === "spike") {
     try {
@@ -381,7 +393,7 @@ async function runGame(game, panel) {
   state.audioDone = false;
   state.stopRequested = false;
   const setWarning = (message) => {
-    const warning = q(".audio-warning", panel);
+    const warning = q(".act-audio-warning", panel);
     if (warning) warning.textContent = message;
   };
   setWarning(game.audio ? "Đang chuẩn bị audio…" : "Tích trò này chưa được gắn audio.");
@@ -403,10 +415,10 @@ async function runGame(game, panel) {
   try {
     const performance = await waitForPerformanceCompletion(
       state.controller.sendAction({ opcode: game.opcode, label: game.name, timeoutMs: game.timeoutMs,
-        ...(state.platform === "spike" ? { targets: targetsForGame(state.config.robots, game.id) } : {}) }),
+        ...(state.platform === "spike" ? { targets: targetsForGame(state.config.robots, game.id), autonomous } : {}) }),
       audioCompletion,
-      () => {
-        state.robotDone = true;
+      (result) => {
+        state.robotDone = !result?.handedOff;
         renderOperator();
       },
       () => {
@@ -414,7 +426,9 @@ async function runGame(game, panel) {
         renderOperator();
       },
     );
-    if (state.stopRequested || performance.audio.reason === "stopped") {
+    if (performance.robot?.handedOff) {
+      state.lastResults.set(game.id, { status: "handed-off" });
+    } else if (state.stopRequested || performance.audio.reason === "stopped") {
       state.lastResults.set(game.id, { status: "stopped" });
     } else if (!["ended", "unavailable"].includes(performance.audio.reason)) {
       throw new Error("Tích trò bị gián đoạn trước khi audio kết thúc");
@@ -427,8 +441,9 @@ async function runGame(game, panel) {
     if (state.stopRequested || error.message.includes("STOP_ALL")) {
       state.lastResults.set(game.id, { status: "stopped" });
     } else {
-      state.lastResults.set(game.id, { status: "fault", message: error.message });
-      showToast(error.message, "error", 6000);
+      const message = autonomous ? `${error.message} Kiểm tra robot tại chỗ trước khi bấm chạy lại.` : error.message;
+      state.lastResults.set(game.id, { status: "fault", message });
+      showToast(message, "error", 6000);
     }
   } finally {
     state.performanceRunning = false;

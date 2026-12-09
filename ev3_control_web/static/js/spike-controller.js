@@ -113,23 +113,29 @@ export class SpikeController extends EventTarget {
     this.lastCommandQ = q;
     const message = { v: SPIKE_PROTOCOL, s: this.session, q, t: type, ...fields };
     const transport = this.transport;
+    const starting = type === "RUN" || type === "RUN_LOCAL";
     return new Promise((resolve, reject) => {
       this.pending = { q, type, response, resolve, reject, started: performance.now(), ack: false, timeoutMs: type === "RUN" ? fields.ms : timeoutMs,
-        timer: setTimeout(() => this.fail(new Error(`Quá hạn ${type === "RUN" ? "gửi/ACK chuẩn bị" : response} cho ${type}. Hệ thống đã khóa lệnh.`)), type === "RUN" ? this.timings.sendMs + this.timings.prepareMs : timeoutMs) };
+        timer: setTimeout(() => this.fail(new Error(`Quá hạn ${starting ? "gửi/ACK chuẩn bị" : response} cho ${type}.`)), starting ? this.timings.sendMs + this.timings.prepareMs : timeoutMs) };
       this.log("TX", type, JSON.stringify(message), { sequenceId: q });
       transport.send(message, { priority }).then(() => {
         const pending = this.pending;
-        if (type === "RUN" && this.transport === transport && this.session === message.s && pending?.q === q && !pending.ack) {
+        if (starting && this.transport === transport && this.session === message.s && pending?.q === q && !pending.ack) {
           clearTimeout(pending.timer);
-          pending.timer = setTimeout(() => this.fail(new Error("Quá hạn ACK chuẩn bị cho RUN. Hệ thống đã khóa lệnh.")), this.timings.prepareMs);
+          pending.timer = setTimeout(() => this.fail(new Error(`Quá hạn ACK chuẩn bị cho ${type}.`)), this.timings.prepareMs);
         }
       }).catch((error) => { if (transport.connected && this.transport === transport && this.session === message.s && this.pending?.q === q) this.fail(error); });
     });
   }
-  sendAction({ opcode, label = "Chạy cảnh", timeoutMs = 30000, targets = [0], port = 0, speed = 120, angle = 45, motors = null }) {
+  sendAction({ opcode, label = "Chạy cảnh", timeoutMs = 30000, targets = [0], port = 0, speed = 120, angle = 45, motors = null,
+    autonomous = false }) {
     if (!this.actionEnabled) throw new Error("Hệ thống chưa sẵn sàng.");
     validateTargets(targets);
     if (!Number.isInteger(opcode) || !((opcode >= 1 && opcode <= 89) || [101, 102, 103].includes(opcode))) throw new Error("Mã cảnh không hợp lệ.");
+    if (autonomous && (!this.masterInfo?.autonomousOps?.includes(opcode) ||
+        targets.length !== 2 || !targets.includes(0) || !targets.includes(1) || motors !== null)) {
+      throw new Error("Cảnh tự chủ cần master hỗ trợ và cả hai hub tham gia.");
+    }
     if (!Number.isInteger(timeoutMs) || timeoutMs < 1000 || timeoutMs > SPIKE_MAX_ACTION_MS) throw new Error("Thời hạn phải từ 1 đến 600 giây.");
     const hubMax = this.masterInfo?.maxActionMs ?? LEGACY_MAX_ACTION_MS;
     if (timeoutMs > hubMax) {
@@ -151,7 +157,12 @@ export class SpikeController extends EventTarget {
       }
     }
     this.label = label; this.setState("sending", `Chuẩn bị “${label}” trên não ${targets.join(", ")}…`);
-    return this.request("RUN", { op: opcode, targets, port, speed, angle, ms: timeoutMs, ...(motors !== null ? { motors } : {}) }, this.timings.prepareMs + timeoutMs);
+    const fields = { op: opcode, targets, port, speed, angle, ms: timeoutMs, ...(motors !== null ? { motors } : {}) };
+    if (autonomous) {
+      clearInterval(this.timer); this.timer = null;
+      return this.request("RUN_LOCAL", fields, this.timings.prepareMs, "ACK");
+    }
+    return this.request("RUN", fields, this.timings.prepareMs + timeoutMs);
   }
   emergencyStop() {
     if (!this.stopEnabled) throw new Error("Master chưa vào phiên điều khiển để gửi dừng.");
@@ -178,6 +189,14 @@ export class SpikeController extends EventTarget {
     }
     const pending = this.pending;
     if (!pending || pending.q !== message.q) return;
+    if (pending.type === "RUN_LOCAL" && message.t === "ACK") {
+      if (message.autonomous !== 1) {
+        this.fail(new Error("Hub chưa xác nhận chế độ tự chủ. Kiểm tra robot tại chỗ."));
+        return;
+      }
+      this.detachAfterHandoff(pending);
+      return;
+    }
     if (message.t === "ACK" && pending.type === "RUN" && !pending.ack) {
       pending.ack = true;
       clearTimeout(pending.timer);
@@ -193,7 +212,8 @@ export class SpikeController extends EventTarget {
         speakerStop: message.speakerStop === 1, perHubMotor: message.perHubMotor === 1,
         build: message.masterBuild || null, maxActionMs,
         hostLeaseMs: Number.isInteger(message.hostLeaseMs) && message.hostLeaseMs >= 1800 && message.hostLeaseMs <= 3000 ? message.hostLeaseMs : null,
-        heartbeatMs: message.pongCredit === 1 && message.heartbeatMs === 800 && message.hostLeaseMs === 3000 ? 800 : null };
+        heartbeatMs: message.pongCredit === 1 && message.heartbeatMs === 800 && message.hostLeaseMs === 3000 ? 800 : null,
+        autonomousOps: Array.isArray(message.autonomousOps) ? message.autonomousOps.filter(op => Number.isInteger(op) && op >= 1 && op <= 89) : [] };
       if (this.transport.requiresInputLease && (!this.masterInfo.inputLease || !this.masterInfo.stdinFlow)) {
         this.fail(new Error(`Hub đang chạy master cũ, chưa có bản sửa watchdog. Ngắt web, nạp và chạy file master mới bằng Pybricks Code ở slot ${this.transport.hubStatus?.selectedSlot ?? "đang chọn"}, ngắt Pybricks Code rồi kết nối lại.`));
         return;
@@ -208,6 +228,7 @@ export class SpikeController extends EventTarget {
     emit(this, "done", { type: pending.type, sequenceId: pending.q });
   }
   heartbeat() {
+    if (this.pending?.type === "RUN_LOCAL") return;
     if (!this.connected || !["handshaking", "ready", "sending", "running", "stopping"].includes(this.state)) return;
     const now = Date.now();
     if (now - this.lastReply > this.watchdogMs) { this.fail(new Error("Mất phản hồi não chính. Các não sẽ tự dừng khi hết tín hiệu."), "fault", { code: "HEARTBEAT_TIMEOUT" }); return; }
@@ -224,6 +245,22 @@ export class SpikeController extends EventTarget {
     transport.send(ping).catch((error) => {
       if (transport.connected && this.transport === transport && this.session === session) this.fail(error);
     }).finally(() => { if (this.transport === transport && this.session === session) this.heartbeatQueued = false; });
+  }
+  detachAfterHandoff(pending) {
+    clearTimeout(pending.timer);
+    this.pending = null;
+    const transport = this.transport;
+    for (const [type, handler] of Object.entries(this.handlers)) transport.removeEventListener(type, handler);
+    this.transport = null;
+    this.nodes = [];
+    this.sessionEstablished = false;
+    this.heartbeatQueued = false;
+    this.setState("autonomous", "Hai hub tự chạy. Để dừng robot, nhấn đồng thời trái và phải trên Hub 1.");
+    emit(this, "ack", { type: "action", sequenceId: pending.q });
+    // ACK proves the hub processed the complete command, including if the
+    // native write promise has not settled yet. Do not send or retry anything.
+    Promise.resolve(transport.disconnect()).catch(error => this.log("ERROR", "BLE_CLOSE", error.message));
+    pending.resolve({ sequenceId: pending.q, handedOff: true });
   }
   cancelPending(error) { if (!this.pending) return; clearTimeout(this.pending.timer); const pending = this.pending; this.pending = null; pending.reject(error); }
   fail(error, state = "fault", { code, command, expectedCredit, wire } = {}) {

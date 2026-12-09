@@ -10,6 +10,63 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const logger = { add() {} };
 const action = { opcode: 102, targets: [0, 1], timeoutMs: 1000 };
 
+test("SPIKE hands an autonomous scene off after one ACK with no further PING or DONE", async () => {
+  const ctl = controller(), hub = simulator(), sent = [], acks = [], faults = [];
+  const send = hub.send.bind(hub), reply = hub.reply.bind(hub);
+  hub.reply = (message, type, fields) => reply(message, type, type === "READY"
+    ? { ...fields, autonomousOps: [1, 2, 4] } : fields);
+  hub.send = (message) => {
+    sent.push(message);
+    if (message.t !== "RUN_LOCAL") return send(message);
+    // ACK can arrive before the BLE stack resolves its write.
+    hub.later(() => hub.reply(message, "ACK", { autonomous: 1 }), 40);
+    return new Promise(() => {});
+  };
+  ctl.addEventListener("ack", e => acks.push(e.detail));
+  ctl.addEventListener("fault", e => faults.push(e.detail));
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    sent.length = 0;
+    const handoff = await ctl.sendAction({ opcode: 2, targets: [0, 1], timeoutMs: 300000, autonomous: true });
+    await sleep(100);
+    assert.deepEqual(sent.map(message => message.t), ["RUN_LOCAL"]);
+    assert.equal(handoff.handedOff, true);
+    assert.equal(ctl.state, "autonomous");
+    assert.equal(ctl.stopEnabled, false);
+    assert.equal(hub.connected, false);
+    assert.equal(acks.length, 1);
+    assert.equal(faults.length, 0);
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE does not launch an autonomous scene on a master without support", async () => {
+  const ctl = controller(), hub = simulator();
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    assert.throws(() => ctl.sendAction({ opcode: 2, targets: [0, 1], autonomous: true }), /master hỗ trợ/);
+    assert.equal(ctl.state, "ready");
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE never retries an autonomous launch with no valid ACK", async () => {
+  const ctl = controller(), hub = simulator(), sent = [];
+  const send = hub.send.bind(hub), reply = hub.reply.bind(hub);
+  hub.reply = (message, type, fields) => reply(message, type, type === "READY"
+    ? { ...fields, autonomousOps: [2] } : fields);
+  hub.send = (message) => {
+    sent.push(message.t);
+    return message.t === "RUN_LOCAL" ? Promise.resolve() : send(message);
+  };
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    sent.length = 0;
+    await assert.rejects(ctl.sendAction({ opcode: 2, targets: [0, 1], autonomous: true }), /Quá hạn ACK/);
+    assert.deepEqual(sent, ["RUN_LOCAL"]);
+    assert.equal(ctl.state, "fault");
+    assert.equal(ctl.connected, true);
+  } finally { await ctl.disconnect(); }
+});
+
 test("SPIKE sends the 600 second timeout only after the hub advertises support", async () => {
   const ctl = controller(), transport = simulator(), commands = [];
   const send = transport.send.bind(transport), reply = transport.reply.bind(transport);
