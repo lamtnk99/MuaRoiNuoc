@@ -1,6 +1,6 @@
-import { SpikeTransport } from "./spike-transport.js?v=spike-19";
-import { SpikeController } from "./spike-controller.js?v=spike-19";
-import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-19";
+import { SpikeTransport } from "./spike-transport.js?v=spike-20";
+import { SpikeController } from "./spike-controller.js?v=spike-20";
+import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-20";
 import { SpikeSimulator } from "./spike-simulator.js?v=spike-13";
 import { DebugLogger } from "./logger.js";
 import { initRobotAdmin } from "./robot-admin.js?v=robot-2";
@@ -69,7 +69,7 @@ function renderNodes() {
     q(`#node-${id} input`).disabled = busy || ["sending", "running", "stopping"].includes(controller.state);
     const ports = "ABCDEF".split("").filter((_, index) => node?.motorMask & (1 << index)).join(", ") || "không có";
     q(`#node-${id} p`).textContent = node?.online
-      ? `${nodeLabels[node.state] || node.state}${node.error ? ` · mã ${node.error}` : ""} · Motor: ${ports}`
+      ? `${nodeLabels[node.state] || node.state}${node.error ? ` · mã ${node.error}` : ""} · Motor: ${ports}${Number.isInteger(node.rssi) ? node.rssi === -128 ? " · Chưa nhận sóng hub trong giây gần nhất" : ` · Sóng giữa hub: ${node.rssi} dBm` : ""}`
       : "Chưa trực tuyến";
     const row = q(`#motor-row-${id}`), port = q("select", row);
     row.hidden = !selected.has(id);

@@ -5,9 +5,9 @@ import { SequenceCounter } from "./protocol.js";
 import { waitForPerformanceCompletion } from "./performance.js";
 import { SimulatorTransport } from "./simulator.js";
 import { SerialSelectionMode, SerialTransport } from "./transport.js";
-import { SpikeController } from "./spike-controller.js?v=spike-19";
-import { SpikeTransport } from "./spike-transport.js?v=spike-19";
-import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-19";
+import { SpikeController } from "./spike-controller.js?v=spike-20";
+import { SpikeTransport } from "./spike-transport.js?v=spike-20";
+import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-20";
 import { SpikeSimulator } from "./spike-simulator.js?v=spike-13";
 import { defaultRobots, targetsForGame } from "./robot-config.js?v=robot-1";
 
@@ -298,7 +298,10 @@ function renderOperator() {
   const nodes = q(".robot-nodes", state.toolbar); nodes.hidden = !spike;
   if (spike) {
     const ids = [0, ...state.config.robots.spike.expected];
-    const summary = ids.map((id) => `Não ${id}: ${state.controller.nodes.some((node) => node.id === id && node.online) ? "trực tuyến" : "chưa thấy"}`).join(" · ");
+    const summary = ids.map((id) => {
+      const node = state.controller.nodes.find(item => item.id === id);
+      return `Não ${id}: ${node?.online ? "trực tuyến" : "chưa thấy"}${Number.isInteger(node?.rssi) ? node.rssi === -128 ? " (chưa nhận sóng hub trong giây gần nhất)" : ` (${node.rssi} dBm giữa hub)` : ""}`;
+    }).join(" · ");
     nodes.textContent = `${state.simulator ? "MÔ PHỎNG · " : ""}${summary}${!state.simulator && state.controller.masterInfo?.speakerStop === false ? " · Master cần nạp bản sửa tắt còi" : ""}`;
   }
   renderActOperator();

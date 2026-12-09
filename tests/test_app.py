@@ -39,7 +39,7 @@ def test_health_and_default_protocol_schema() -> None:
     client = TestClient(app)
     assert client.get("/api/health").json() == {
         "status": "ok",
-        "appVersion": "2.5.10",
+        "appVersion": "2.5.11",
         "protocolVersion": "1",
     }
     payload = client.get("/api/default-config").json()
@@ -71,7 +71,9 @@ def test_spike_fault_requires_operator_csrf_and_logs_one_structured_record(authe
              "session": 74, "sequence": 1, "command": "HELLO", "firmware": "4.0.1", "profile": "1.5.0",
              "master_build": "", "slot": 0, "running": True, "heartbeat_age_ms": 30, "stdout_age_ms": 2,
              "expected": [1], "counters": {"sent": 6, "read": 4}, "wire": "@HR {\npartial", "recent": [],
-             "compact_ping": True,
+             "compact_ping": True, "pong_credit": True, "heartbeat_ms": 800,
+             "pong_rtt_ms": 73, "max_pong_rtt_ms": 157,
+             "radio": [{"id": 1, "rssi": -60, "age_ms": 120}],
              "last_write": {"type": "PING", "offset": 0, "size": 20, "expectedCredit": 19,
                             "elapsedMs": 1800, "outcome": "timeout", "read": 19,
                             "visibility": "visible", "gattConnected": True}}
@@ -119,7 +121,7 @@ def test_spike_page_has_operator_tools_and_all_assets(authenticated_client: tupl
     assert 'id="test-motor"' in response.text and 'id="stop"' in response.text
     assert 'id="prepare-master" disabled' in response.text
     assert 'id="master-version"' in response.text
-    assert '/static/js/spike-main.js?v=spike-19' in response.text
+    assert '/static/js/spike-main.js?v=spike-20' in response.text
     assert "SCENES" in response.text
     assert 'id="tab-spike"' in response.text and 'id="tab-ev3"' in response.text
     assert 'id="game-targets"' in response.text

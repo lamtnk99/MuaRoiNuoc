@@ -29,6 +29,7 @@ export class SpikeTransport extends EventTarget {
     this.activeWrite = null;
     this.lastWrite = null;
     this.compactPing = false;
+    this.pongCredit = false;
     this.sentBytes = 0;
     this.helloEndCount = null;
     this.helloSession = null;
@@ -194,11 +195,24 @@ export class SpikeTransport extends EventTarget {
         [message.inputCount, message.helloInputCount].every((n) => Number.isInteger(n) && n >= 0 && n <= 65535)) {
         this.stdinFlow = true;
         this.compactPing = message.compactPing === 1;
+        this.pongCredit = message.pongCredit === 1;
         this.flowSession = message.s;
         this.inputBase = (message.helloInputCount - this.helloEndCount) & 65535;
         this.hubInputCount = this.lastInput?.s === message.s ? this.lastInput.n : message.inputCount;
         emit(this, "inputcredit", { session: message.s, count: this.hubInputCount });
         emit(this, "log", { direction: "STATE", event: "STDIN_FLOW", message: "Hub xác nhận từng gói stdin; web chờ hub đọc xong trước khi gửi tiếp." });
+      }
+      // A negotiated PONG can acknowledge the consumed stdin bytes too.
+      // Duplicated counts still grant no credit and renew no liveness.
+      if (this.pongCredit && this.stdinFlow && message.v === 1 && message.t === "PONG" && message.s === this.flowSession &&
+          Number.isInteger(message.q) && message.q > 0 && message.q <= 1073741823 &&
+          Number.isInteger(message.inputCount) && message.inputCount >= 0 && message.inputCount <= 65535) {
+        const advance = (message.inputCount - this.hubInputCount) & 65535;
+        const outstanding = (this.inputBase + this.sentBytes - this.hubInputCount) & 65535;
+        if (advance > 0 && advance <= outstanding && outstanding < 32768) {
+          this.hubInputCount = message.inputCount;
+          emit(this, "inputcredit", { session: message.s, count: message.inputCount });
+        }
       }
       emit(this, "message", message);
     }
@@ -323,6 +337,7 @@ export class SpikeTransport extends EventTarget {
             this.helloSession = item.session;
             this.stdinFlow = false; this.flowSession = null; this.lastInput = null;
             this.compactPing = false;
+            this.pongCredit = false;
           }
           // Finish a complete JSON line before the next priority command.
           const payloadSize = Math.min(STDIN_PACKET_BYTES, this.maxWrite) - 1;
@@ -375,9 +390,10 @@ export class SpikeTransport extends EventTarget {
     this.gattProperties = null;
     this.stdinFlow = false; this.flowSession = null; this.lastInput = null;
     this.compactPing = false; this.lastWrite = null;
+    this.pongCredit = false;
     this.sentBytes = 0; this.helloEndCount = null; this.helloSession = null;
     this.buffer = ""; this.decoder = new TextDecoder(); this.lastStdoutAt = null; this.droppedStatus = 0;
   }
 
-  getDiagnostics() { return { transportVersion: 19, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, compactPing: this.compactPing, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length, activeWrite: this.activeWrite, lastWrite: this.lastWrite, sentBytes: this.sentBytes, hubInputCount: this.hubInputCount, droppedStatus: this.droppedStatus, stdoutAgeMs: this.lastStdoutAt === null ? null : Date.now() - this.lastStdoutAt }; }
+  getDiagnostics() { return { transportVersion: 20, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, compactPing: this.compactPing, pongCredit: this.pongCredit, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length, activeWrite: this.activeWrite, lastWrite: this.lastWrite, sentBytes: this.sentBytes, hubInputCount: this.hubInputCount, droppedStatus: this.droppedStatus, stdoutAgeMs: this.lastStdoutAt === null ? null : Date.now() - this.lastStdoutAt }; }
 }

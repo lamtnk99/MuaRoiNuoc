@@ -363,6 +363,54 @@ test("SPIKE keeps JSON PING on a master without compact capability", async () =>
   assert.equal(new TextDecoder().decode(Uint8Array.from(writes)), JSON.stringify(ping) + "\n");
 });
 
+test("SPIKE uses negotiated PONG credit to finish a PING without a separate INPUT", async () => {
+  const transport = new SpikeTransport({ inputTimeoutMs: 50 });
+  transport.connected = true;
+  transport.helloSession = 7; transport.helloEndCount = 0;
+  hubReply(transport, { v: 1, s: 7, q: 1, t: "READY", stdinFlow: 1, compactPing: 1, pongCredit: 1,
+    helloInputCount: 0, inputCount: 0 });
+  transport.characteristic = { async writeValueWithResponse() {
+    hubReply(transport, { v: 1, s: 7, q: 2, t: "PONG", inputCount: transport.sentBytes });
+  } };
+  await transport.send({ v: 1, s: 7, q: 2, t: "PING" });
+  assert.equal(transport.hubInputCount, 19);
+  const credits = [];
+  transport.addEventListener("inputcredit", e => credits.push(e.detail));
+  for (const message of [{ s: 7, inputCount: 19 }, { s: 8, inputCount: 38 }, { s: 7, inputCount: 0 }]) {
+    hubReply(transport, { v: 1, q: 2, t: "PONG", ...message });
+  }
+  assert.equal(credits.length, 0);
+  assert.equal(transport.hubInputCount, 19);
+});
+
+test("SPIKE ignores PONG credit when READY did not negotiate it", () => {
+  const transport = new SpikeTransport();
+  transport.helloSession = 7; transport.helloEndCount = 0;
+  hubReply(transport, { v: 1, s: 7, q: 1, t: "READY", stdinFlow: 1, helloInputCount: 0, inputCount: 0 });
+  hubReply(transport, { v: 1, s: 7, q: 2, t: "PONG", inputCount: 19 });
+  assert.equal(transport.hubInputCount, 0);
+});
+
+test("SPIKE negotiates 800ms heartbeat while keeping the original loss watchdog", async t => {
+  const ctl = controller(), hub = simulator(), intervals = [];
+  const originalInterval = globalThis.setInterval;
+  t.mock.method(globalThis, "setInterval", (callback, ms) => { intervals.push(ms); return originalInterval(callback, ms); });
+  const reply = hub.reply.bind(hub);
+  hub.reply = (message, type, fields) => reply(message, type, type === "READY"
+    ? { ...fields, pongCredit: 1, heartbeatMs: 800, hostLeaseMs: 3000 } : fields);
+  try {
+    await connectReady(ctl, hub, { expected: [] });
+    assert.equal(ctl.heartbeatMs, 800);
+    assert.equal(intervals.at(-1), 800);
+    assert.equal(ctl.watchdogMs, 3020); // original configured watchdog calculation
+    assert.equal(ctl.timings.watchdogMs, 100);
+    ctl.heartbeats.set(29, performance.now() - 100);
+    ctl.receive({ v: 1, s: ctl.session, q: 29, t: "PONG" });
+    assert.ok(ctl.getDiagnostics().pongRttMs >= 90);
+    assert.equal(ctl.heartbeats.has(29), false);
+  } finally { await ctl.disconnect(); }
+});
+
 test("SPIKE retains consumption evidence when Windows never finishes a GATT write", async () => {
   const transport = new SpikeTransport({ writeTimeoutMs: 30 });
   transport.connected = true; transport.stdinFlow = true; transport.flowSession = 7; transport.compactPing = true;

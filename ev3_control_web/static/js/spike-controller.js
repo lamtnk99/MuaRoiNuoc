@@ -49,7 +49,7 @@ export class SpikeController extends EventTarget {
         if (!event.detail.running && ["handshaking", "ready", "sending", "running", "stopping"].includes(this.state)) this.fail(new Error("Chương trình Pybricks đã dừng. Bấm Chạy master / Nhận READY để chạy lại chương trình đã nạp."), "fault", { code: "PROGRAM_STOPPED" });
         // BLE status notifications can still arrive when the browser delays timers.
         // Use them to trigger the same checked PING, never as proof of a reply.
-        if (event.detail.running && this.masterInfo && Date.now() - this.lastPingAt >= this.timings.heartbeatMs) this.heartbeat();
+        if (event.detail.running && this.masterInfo && Date.now() - this.lastPingAt >= this.heartbeatMs) this.heartbeat();
       },
     };
     for (const [type, handler] of Object.entries(this.handlers)) transport.addEventListener(type, handler);
@@ -74,7 +74,8 @@ export class SpikeController extends EventTarget {
     clearInterval(this.timer); this.timer = null;
     this.cancelPending(new Error("Bắt đầu phiên master mới"));
     this.session = (crypto.getRandomValues(new Uint32Array(1))[0] & SPIKE_MAX_WIRE_ID) || 1;
-    this.q = 0; this.lastCommandQ = 0; this.nodes = []; this.heartbeats = new Set(); this.heartbeatQueued = false;
+    this.q = 0; this.lastCommandQ = 0; this.nodes = []; this.heartbeats = new Map(); this.heartbeatQueued = false;
+    this.pongRttMs = null; this.maxPongRttMs = null;
     this.sessionEstablished = false;
     this.masterInfo = null;
     emit(this, "nodes", { nodes: [] });
@@ -91,7 +92,7 @@ export class SpikeController extends EventTarget {
       this.lastPingAt = this.lastReply;
       this.sessionEstablished = true;
       this.timer = setInterval(() => this.heartbeat(), this.timings.heartbeatMs);
-      return await this.request("HELLO", { expected: this.expected, team: this.team, channel: this.channel }, this.timings.handshakeMs, "READY");
+      return await this.request("HELLO", { expected: this.expected, team: this.team, channel: this.channel, pongCredit: 1 }, this.timings.handshakeMs, "READY");
     } catch (error) {
       if (this.transport === transport && transport.connected) this.fail(error);
       throw error;
@@ -163,7 +164,11 @@ export class SpikeController extends EventTarget {
   receive(message) {
     if (message?.v !== SPIKE_PROTOCOL || message.s !== this.session || !Number.isInteger(message.q) || message.q < 0 || message.q > SPIKE_MAX_WIRE_ID) return;
     this.log("RX", message.t, JSON.stringify(message), { sequenceId: message.q });
-    if (message.t === "PONG" && this.heartbeats?.delete(message.q)) this.lastReply = Date.now();
+    if (message.t === "PONG" && this.heartbeats?.has(message.q)) {
+      this.pongRttMs = Math.max(0, Math.round(performance.now() - this.heartbeats.get(message.q)));
+      this.maxPongRttMs = Math.max(this.maxPongRttMs ?? 0, this.pongRttMs);
+      this.heartbeats.delete(message.q); this.lastReply = Date.now();
+    }
     if (message.t === "STATUS" && Array.isArray(message.nodes)) {
       this.nodes = message.nodes; emit(this, "nodes", { nodes: this.nodes }); return;
     }
@@ -187,7 +192,8 @@ export class SpikeController extends EventTarget {
       this.masterInfo = { inputLease: message.hostInputLease === 1, stdinFlow: message.stdinFlow === 1,
         speakerStop: message.speakerStop === 1, perHubMotor: message.perHubMotor === 1,
         build: message.masterBuild || null, maxActionMs,
-        hostLeaseMs: Number.isInteger(message.hostLeaseMs) && message.hostLeaseMs >= 1800 && message.hostLeaseMs <= 3000 ? message.hostLeaseMs : null };
+        hostLeaseMs: Number.isInteger(message.hostLeaseMs) && message.hostLeaseMs >= 1800 && message.hostLeaseMs <= 3000 ? message.hostLeaseMs : null,
+        heartbeatMs: message.pongCredit === 1 && message.heartbeatMs === 800 && message.hostLeaseMs === 3000 ? 800 : null };
       if (this.transport.requiresInputLease && (!this.masterInfo.inputLease || !this.masterInfo.stdinFlow)) {
         this.fail(new Error(`Hub đang chạy master cũ, chưa có bản sửa watchdog. Ngắt web, nạp và chạy file master mới bằng Pybricks Code ở slot ${this.transport.hubStatus?.selectedSlot ?? "đang chọn"}, ngắt Pybricks Code rồi kết nối lại.`));
         return;
@@ -196,7 +202,8 @@ export class SpikeController extends EventTarget {
     if (pending.type === "RUN" && !pending.ack) { this.fail(new Error("Hub gửi DONE trước ACK")); return; }
     clearTimeout(pending.timer); this.pending = null; this.lastReply = Date.now();
     this.setState("ready", pending.type === "HELLO" ? "Chương trình và các não yêu cầu đã sẵn sàng." : "Các não đã hoàn thành.");
-    if (!this.timer) this.timer = setInterval(() => this.heartbeat(), this.timings.heartbeatMs);
+    if (pending.type === "HELLO") { clearInterval(this.timer); this.timer = null; }
+    if (!this.timer) this.timer = setInterval(() => this.heartbeat(), this.heartbeatMs);
     pending.resolve({ sequenceId: pending.q, latencyMs: performance.now() - pending.started });
     emit(this, "done", { type: pending.type, sequenceId: pending.q });
   }
@@ -210,8 +217,8 @@ export class SpikeController extends EventTarget {
     this.heartbeatQueued = true;
     this.lastPingAt = now;
     const transport = this.transport, session = this.session;
-    this.heartbeats ??= new Set(); this.heartbeats.add(q);
-    if (this.heartbeats.size > 16) this.heartbeats.delete(this.heartbeats.values().next().value);
+    this.heartbeats ??= new Map(); this.heartbeats.set(q, performance.now());
+    if (this.heartbeats.size > 16) this.heartbeats.delete(this.heartbeats.keys().next().value);
     const ping = { v: 1, s: session, q, t: "PING" };
     this.log("TX", "PING", JSON.stringify(ping), { sequenceId: q });
     transport.send(ping).catch((error) => {
@@ -237,7 +244,7 @@ export class SpikeController extends EventTarget {
       for (const [type, handler] of Object.entries(this.handlers ?? {})) transport.removeEventListener(type, handler);
       await transport.disconnect();
     }
-    this.transport = null; this.nodes = []; this.heartbeats = new Set(); this.heartbeatQueued = false;
+    this.transport = null; this.nodes = []; this.heartbeats = new Map(); this.heartbeatQueued = false;
     this.sessionEstablished = false;
     this.setState("disconnected", "Đã ngắt kết nối. Kết nối Bluetooth rồi chạy master / nhận READY.");
     emit(this, "nodes", { nodes: [] });
@@ -247,5 +254,7 @@ export class SpikeController extends EventTarget {
     return hostLeaseMs ? Math.max(this.timings.watchdogMs, hostLeaseMs + this.timings.heartbeatMs) : this.timings.watchdogMs;
   }
 
-  getDiagnostics() { return { state: this.state, session: this.session, sequence: this.q, heartbeatAgeMs: Date.now() - this.lastReply, watchdogMs: this.watchdogMs, lastPingAgeMs: Date.now() - this.lastPingAt, heartbeatQueued: this.heartbeatQueued === true, expected: this.expected, master: this.masterInfo, ...this.transport?.getDiagnostics?.() }; }
+  get heartbeatMs() { return this.masterInfo?.heartbeatMs ?? this.timings.heartbeatMs; }
+
+  getDiagnostics() { return { state: this.state, session: this.session, sequence: this.q, heartbeatAgeMs: Date.now() - this.lastReply, watchdogMs: this.watchdogMs, heartbeatMs: this.heartbeatMs, pongRttMs: this.pongRttMs, maxPongRttMs: this.maxPongRttMs, radio: this.nodes.filter(node => node.id > 0 && Number.isInteger(node.rssi)).map(node => ({ id: node.id, rssi: node.rssi, age_ms: node.radioAgeMs ?? null })), lastPingAgeMs: Date.now() - this.lastPingAt, heartbeatQueued: this.heartbeatQueued === true, expected: this.expected, master: this.masterInfo, ...this.transport?.getDiagnostics?.() }; }
 }

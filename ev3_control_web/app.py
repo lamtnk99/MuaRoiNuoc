@@ -112,6 +112,14 @@ class SpikeWriteReport(BaseModel):
     gattConnected: bool | None
 
 
+class SpikeRadioReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    id: int = Field(ge=1, le=8)
+    rssi: int = Field(ge=-128, le=20)
+    age_ms: int | None = Field(ge=0)
+
+
 class SpikeFaultReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -136,6 +144,11 @@ class SpikeFaultReport(BaseModel):
     dropped_status: int | None = Field(default=None, ge=0)
     heartbeat_queued: bool | None = None
     compact_ping: bool | None = None
+    pong_credit: bool | None = None
+    heartbeat_ms: int | None = Field(default=None, ge=1, le=1000)
+    pong_rtt_ms: int | None = Field(default=None, ge=0)
+    max_pong_rtt_ms: int | None = Field(default=None, ge=0)
+    radio: list[SpikeRadioReport] = Field(default_factory=list, max_length=8)
     last_write: SpikeWriteReport | None = None
     expected: list[Annotated[int, Field(ge=1, le=8)]] = Field(max_length=8)
     counters: dict[Literal["sent", "read", "expected"], int] = Field(max_length=3)
