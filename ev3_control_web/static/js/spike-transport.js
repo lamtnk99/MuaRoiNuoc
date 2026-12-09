@@ -12,11 +12,12 @@ const INPUT_PREFIX = /^@HR \{\s*"n"\s*:\s*\d{1,5}\s*,\s*"t"\s*:\s*"INPUT"\s*,\s*
 
 // Pybricks profile >= 1.3: command 6 writes stdin; event 1 carries stdout.
 export class SpikeTransport extends EventTarget {
-  constructor({ statusTimeoutMs = 3000, inputTimeoutMs = 1200, writeTimeoutMs = 1800 } = {}) {
+  constructor({ statusTimeoutMs = 3000, inputTimeoutMs = 1200, writeTimeoutMs = 1800, selectedDevice = null } = {}) {
     super();
     this.connected = false;
     this.requiresInputLease = true;
     this.device = null;
+    this.selectedDevice = selectedDevice;
     this.characteristic = null;
     this.maxWrite = 20;
     this.hubMaxWrite = null;
@@ -53,9 +54,10 @@ export class SpikeTransport extends EventTarget {
     if (!globalThis.isSecureContext) throw new Error("Kết nối SPIKE cần localhost hoặc HTTPS.");
     if (!globalThis.navigator?.bluetooth) throw new Error("Hãy dùng Chrome/Edge hỗ trợ Web Bluetooth trên máy vận hành.");
     // requestDevice must run directly from the user's click, before another await.
-    this.device = await navigator.bluetooth.requestDevice({
+    this.device = this.selectedDevice ?? await navigator.bluetooth.requestDevice({
       filters: [{ services: [PYBRICKS_SERVICE] }], optionalServices: ["device_information"],
     });
+    this.selectedDevice = this.device;
     this.device.addEventListener("gattserverdisconnected", this.onDisconnect);
     try {
       const server = await this.device.gatt.connect();

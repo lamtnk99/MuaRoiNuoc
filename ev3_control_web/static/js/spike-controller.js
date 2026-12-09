@@ -131,7 +131,7 @@ export class SpikeController extends EventTarget {
     const transport = this.transport;
     const starting = type === "RUN" || type === "RUN_LOCAL";
     return new Promise((resolve, reject) => {
-      this.pending = { q, type, response, resolve, reject, started: performance.now(), ack: false,
+      this.pending = { q, type, response, resolve, reject, started: performance.now(), ack: false, targets: fields.targets?.slice(),
         passive: fields.passive === 1, timeoutMs: starting ? fields.ms : timeoutMs,
         timer: setTimeout(() => this.fail(new Error(`Quá hạn ${starting ? "gửi/ACK chuẩn bị" : response} cho ${type}.`)), starting ? this.timings.sendMs + this.timings.prepareMs : timeoutMs) };
       this.log("TX", type, JSON.stringify(message), { sequenceId: q });
@@ -199,7 +199,17 @@ export class SpikeController extends EventTarget {
       this.heartbeats.delete(message.q); this.lastReply = Date.now();
     }
     if (message.t === "STATUS" && Array.isArray(message.nodes)) {
-      this.nodes = message.nodes; emit(this, "nodes", { nodes: this.nodes }); return;
+      this.nodes = message.nodes;
+      emit(this, "nodes", { nodes: this.nodes });
+      const pending = this.pending;
+      // The passive master resumes STATUS after the scene ends. Match both the
+      // launch sequence and every participant before recovering a lost DONE.
+      if (!this.autonomousActive || pending.q !== message.q) return;
+      const complete = pending.targets?.length && pending.targets.every(id => message.nodes.some(node =>
+        node.id === id && node.online === true && node.state === "done" && node.error === 0));
+      if (!complete) return;
+      this.log("STATE", "DONE_FROM_STATUS", `Các não xác nhận đã hoàn thành cảnh số ${pending.q}.`);
+      message = { ...message, t: "DONE" };
     }
     if (message.t === "ERROR") {
       if (message.q < this.lastCommandQ && message.fatal !== true) return;
@@ -217,11 +227,7 @@ export class SpikeController extends EventTarget {
         pending.ack = true;
         pending.response = "DONE";
         clearTimeout(pending.timer);
-        pending.timer = setTimeout(() => {
-          this.pending = null;
-          this.setState("connected", "Chưa nhận xác nhận kết thúc. Kiểm tra robot rồi bấm Nhận READY.");
-          pending.resolve({ sequenceId: pending.q, handedOff: true });
-        }, pending.timeoutMs + 4000);
+        pending.timer = setTimeout(() => this.finishAutonomousWithoutStatus(pending), pending.timeoutMs + 4000);
         this.setState("autonomous", "Hai hub tự chạy. Có thể dừng robot từ web hoặc bằng trái + phải trên Hub 1.");
         emit(this, "ack", { type: "action", sequenceId: message.q });
       } else {
@@ -281,6 +287,20 @@ export class SpikeController extends EventTarget {
     transport.send(ping).catch((error) => {
       if (transport.connected && this.transport === transport && this.session === session) this.fail(error);
     }).finally(() => { if (this.transport === transport && this.session === session) this.heartbeatQueued = false; });
+  }
+  finishAutonomousWithoutStatus(pending) {
+    if (this.pending !== pending || !this.autonomousActive) return;
+    clearTimeout(pending.timer);
+    this.pending = null;
+    this.setState("connected", "Chưa nhận xác nhận kết thúc. Kiểm tra robot rồi bấm Nhận READY.");
+    pending.resolve({ sequenceId: pending.q, handedOff: true });
+  }
+  checkAutonomousReady() {
+    if (!this.connected || !this.autonomousActive) throw new Error("Phiên chạy tự chủ đã kết thúc. Kiểm tra trạng thái kết nối.");
+    this.finishAutonomousWithoutStatus(this.pending);
+    // A fresh HELLO cannot start a scene. The autonomous master rejects it
+    // while the previous scene is still active.
+    return this.prepareMaster();
   }
   detachAfterHandoff(pending, reason) {
     clearTimeout(pending.timer);

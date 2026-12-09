@@ -98,6 +98,42 @@ test("SPIKE can send STOP while receiving passive autonomy status", async () => 
   } finally { await ctl.disconnect(); }
 });
 
+test("SPIKE recovers a missing autonomous DONE from both hubs on the same launch", async () => {
+  const ctl = controller(), { hub, sent } = passiveAutonomousHub();
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    const scene = ctl.sendAction({ opcode: 2, targets: [0, 1], autonomous: true });
+    await sleep(20);
+    const launch = sent.find(message => message.t === "RUN_LOCAL");
+    const done = [0, 1].map(id => ({ id, online: true, state: "done", error: 0 }));
+    hub.reply({ ...launch, q: launch.q - 1 }, "STATUS", { nodes: done });
+    hub.reply({ ...launch, s: launch.s + 1 }, "STATUS", { nodes: done });
+    hub.reply(launch, "STATUS", { nodes: done.slice(0, 1) });
+    hub.reply(launch, "STATUS", { nodes: [done[0], { ...done[1], online: false }] });
+    hub.reply(launch, "STATUS", { nodes: [done[0], { ...done[1], error: 3 }] });
+    assert.equal(ctl.state, "autonomous");
+    hub.reply(launch, "STATUS", { nodes: done });
+    assert.equal((await scene).handedOff, undefined);
+    assert.equal(ctl.state, "ready");
+    assert.equal(ctl.transport, hub);
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE readiness check after autonomy sends HELLO without replaying the launch", async () => {
+  const ctl = controller(), { hub, sent } = passiveAutonomousHub();
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    sent.length = 0;
+    const scene = ctl.sendAction({ opcode: 2, targets: [0, 1], autonomous: true });
+    await sleep(20);
+    await ctl.checkAutonomousReady();
+    assert.deepEqual(sent.map(message => message.t), ["RUN_LOCAL", "HELLO"]);
+    assert.equal((await scene).handedOff, true);
+    assert.equal(ctl.state, "ready");
+    assert.equal(ctl.transport, hub);
+  } finally { await ctl.disconnect(); }
+});
+
 test("SPIKE treats a dropped link after autonomous ACK as a handoff, without stopping audio via a fault", async () => {
   const ctl = controller(), { hub, sent } = passiveAutonomousHub();
   const faults = [], acks = [];
@@ -252,6 +288,21 @@ function hubReply(transport, message) {
   const packet = new Uint8Array(text.length + 1); packet[0] = 1; packet.set(text, 1);
   transport.receive(new DataView(packet.buffer));
 }
+
+test("SPIKE reopens the previously granted hub without invoking the Bluetooth chooser", async t => {
+  await withGatt(async (initial, { device }) => {
+    await initial.connect();
+    assert.equal(initial.selectedDevice, device);
+    await initial.disconnect();
+    const chooser = t.mock.method(navigator.bluetooth, "requestDevice", () => { throw new Error("Unexpected chooser"); });
+    const reconnect = new SpikeTransport({ selectedDevice: initial.selectedDevice });
+    try {
+      await reconnect.connect();
+      assert.equal(reconnect.connected, true);
+      assert.equal(chooser.mock.callCount(), 0);
+    } finally { await reconnect.disconnect(); }
+  });
+});
 
 test("SPIKE masks random uint32 sessions to the hub small-int range", async () => {
   const originalCrypto = Object.getOwnPropertyDescriptor(globalThis, "crypto");

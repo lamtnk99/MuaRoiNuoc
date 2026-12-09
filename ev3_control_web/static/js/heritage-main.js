@@ -5,9 +5,9 @@ import { SequenceCounter } from "./protocol.js";
 import { waitForPerformanceCompletion } from "./performance.js";
 import { SimulatorTransport } from "./simulator.js";
 import { SerialSelectionMode, SerialTransport } from "./transport.js";
-import { SpikeController } from "./spike-controller.js?v=spike-22";
-import { SpikeTransport } from "./spike-transport.js?v=spike-22";
-import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-22";
+import { SpikeController } from "./spike-controller.js?v=spike-23";
+import { SpikeTransport } from "./spike-transport.js?v=spike-23";
+import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-23";
 import { SpikeSimulator } from "./spike-simulator.js?v=spike-13";
 import { defaultRobots, targetsForGame } from "./robot-config.js?v=robot-1";
 
@@ -23,6 +23,8 @@ const state = {
   controller: null,
   logger: null,
   simulator: null,
+  spikeDevice: null,
+  spikeConnecting: false,
   currentGameId: null,
   lastResults: new Map(),
   audio: null,
@@ -236,7 +238,12 @@ function createToolbar() {
   q(".prepare", toolbar).addEventListener("click", prepareSpike);
   q(".connect", toolbar).addEventListener("click", () => connectSerial(SerialSelectionMode.BLUETOOTH));
   q(".connect-com", toolbar).addEventListener("click", () => connectSerial(SerialSelectionMode.MANUAL));
-  q(".disconnect", toolbar).addEventListener("click", async () => { await state.controller?.disconnect(); state.simulator = null; renderOperator(); });
+  q(".disconnect", toolbar).addEventListener("click", async () => {
+    if (state.platform === "spike") state.spikeDevice = null;
+    await state.controller?.disconnect();
+    state.simulator = null;
+    renderOperator();
+  });
   q(".stop", toolbar).addEventListener("click", emergencyStop);
   q(".simulate", toolbar).addEventListener("click", connectSimulator);
   q(".debug", toolbar).addEventListener("click", openDebug);
@@ -287,19 +294,25 @@ function renderOperator() {
     .includes(state.controller.state);
   const spike = state.platform === "spike";
   const hasTransport = Boolean(state.controller.transport);
+  const checkAutonomous = spike && connected && state.controller.autonomousActive && state.audioDone;
   q(".robot-brand", state.toolbar).textContent = spike ? "SPIKE · Máy diễn" : "EV3 · Máy diễn";
-  q(".platform", state.toolbar).disabled = hasTransport || state.performanceRunning;
-  q(".connect", state.toolbar).hidden = spike ? hasTransport : connected && state.controller.state !== ControllerState.FAULT;
-  q(".connect", state.toolbar).textContent = spike ? "Kết nối SPIKE" : connected ? "Handshake lại" : "Kết nối EV3";
-  q(".connect", state.toolbar).disabled = connectionBusy || state.performanceRunning;
-  q(".prepare", state.toolbar).hidden = !spike || !hasTransport;
-  q(".prepare", state.toolbar).disabled = !state.controller.prepareEnabled || state.performanceRunning;
+  q(".platform", state.toolbar).disabled = hasTransport || state.performanceRunning || state.spikeConnecting;
+  q(".connect", state.toolbar).hidden = spike ? connected : connected && state.controller.state !== ControllerState.FAULT;
+  q(".connect", state.toolbar).textContent = spike
+    ? state.spikeDevice ? "Kết nối lại SPIKE" : "Kết nối SPIKE"
+    : connected ? "Handshake lại" : "Kết nối EV3";
+  q(".connect", state.toolbar).disabled = connectionBusy || state.performanceRunning || state.spikeConnecting;
+  q(".prepare", state.toolbar).hidden = !spike || !connected;
+  q(".prepare", state.toolbar).textContent = checkAutonomous ? "Kiểm tra bài đã xong" : "Chạy master / Nhận READY";
+  q(".prepare", state.toolbar).disabled = state.spikeConnecting ||
+    (!checkAutonomous && (!state.controller.prepareEnabled || state.performanceRunning));
   q(".connect-com", state.toolbar).hidden = spike || connected;
   q(".connect-com", state.toolbar).disabled = connectionBusy || state.performanceRunning;
   q(".disconnect", state.toolbar).hidden = !hasTransport;
+  q(".disconnect", state.toolbar).disabled = state.spikeConnecting;
   q(".stop", state.toolbar).disabled = !state.controller.stopEnabled && !state.performanceRunning;
   q(".stop", state.toolbar).textContent = state.controller.state === "autonomous" && !connected ? "Dừng nhạc" : "Dừng khẩn cấp";
-  q(".simulate", state.toolbar).disabled = hasTransport || state.performanceRunning;
+  q(".simulate", state.toolbar).disabled = hasTransport || state.performanceRunning || state.spikeConnecting;
   const nodes = q(".robot-nodes", state.toolbar); nodes.hidden = !spike;
   if (spike) {
     const ids = [0, ...state.config.robots.spike.expected];
@@ -328,7 +341,7 @@ function gameStatus(game) {
   }
   const result = state.lastResults.get(game.id);
   if (result?.status === "complete") return ["Đã chạy thành công", "complete"];
-  if (result?.status === "handed-off") return ["Đã giao bài · Kiểm tra kết thúc tại robot", "ready"];
+  if (result?.status === "handed-off" && !controller?.actionEnabled) return ["Đã giao bài · Kiểm tra kết thúc tại robot", "ready"];
   if (result?.status === "stopped") return ["Đã dừng", "fault"];
   if (result?.status === "fault") return [result.message || "Chạy thất bại", "fault"];
   if (controller?.state === ControllerState.READY) return ["Sẵn sàng chạy", "ready"];
@@ -469,11 +482,25 @@ async function connectSerial(selectionMode = SerialSelectionMode.BLUETOOTH) {
     return;
   }
   if (state.platform === "spike") {
+    if (state.spikeConnecting || state.controller.connected) return;
+    state.spikeConnecting = true;
+    const device = state.spikeDevice;
+    renderOperator();
     try {
       state.simulator = null;
-      await state.controller.connect(new SpikeTransport(), state.config.robots.spike);
-      showToast("Đã kết nối Bluetooth. Bấm Chạy master / Nhận READY.");
-    } catch (error) { showToast(error.message, "error", 6000); }
+      if (state.controller.transport) await state.controller.disconnect();
+      const transport = new SpikeTransport({ selectedDevice: device });
+      await state.controller.connect(transport, state.config.robots.spike);
+      state.spikeDevice = transport.selectedDevice;
+      if (device) await prepareSpike();
+      else showToast("Đã kết nối Bluetooth. Bấm Chạy master / Nhận READY.");
+    } catch (error) {
+      state.spikeDevice = null;
+      showToast(error.message, "error", 6000);
+    } finally {
+      state.spikeConnecting = false;
+      renderOperator();
+    }
     return;
   }
   state.simulator = null;
@@ -539,7 +566,11 @@ async function logout() {
 }
 
 async function prepareSpike() {
-  try { await state.controller.prepareMaster(); showToast("Đã nhận READY. Có thể chạy tích trò."); }
+  try {
+    if (state.controller.autonomousActive && state.audioDone) await state.controller.checkAutonomousReady();
+    else await state.controller.prepareMaster();
+    showToast("Đã nhận READY. Có thể chạy tích trò.");
+  }
   catch (error) { showToast(error.message, "error", 6000); }
 }
 
