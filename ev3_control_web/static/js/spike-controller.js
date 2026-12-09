@@ -247,5 +247,5 @@ export class SpikeController extends EventTarget {
     return hostLeaseMs ? Math.max(this.timings.watchdogMs, hostLeaseMs + this.timings.heartbeatMs) : this.timings.watchdogMs;
   }
 
-  getDiagnostics() { return { state: this.state, session: this.session, sequence: this.q, heartbeatAgeMs: Date.now() - this.lastReply, watchdogMs: this.watchdogMs, lastPingAgeMs: Date.now() - this.lastPingAt, expected: this.expected, master: this.masterInfo, ...this.transport?.getDiagnostics?.() }; }
+  getDiagnostics() { return { state: this.state, session: this.session, sequence: this.q, heartbeatAgeMs: Date.now() - this.lastReply, watchdogMs: this.watchdogMs, lastPingAgeMs: Date.now() - this.lastPingAt, heartbeatQueued: this.heartbeatQueued === true, expected: this.expected, master: this.masterInfo, ...this.transport?.getDiagnostics?.() }; }
 }

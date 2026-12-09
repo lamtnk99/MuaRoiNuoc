@@ -120,6 +120,7 @@ class SpikeFaultReport(BaseModel):
     ping_age_ms: int | None = Field(default=None, ge=0)
     transport_version: int | None = Field(default=None, ge=1)
     dropped_status: int | None = Field(default=None, ge=0)
+    heartbeat_queued: bool | None = None
     expected: list[Annotated[int, Field(ge=1, le=8)]] = Field(max_length=8)
     counters: dict[Literal["sent", "read", "expected"], int] = Field(max_length=3)
     wire: str = Field(max_length=420)

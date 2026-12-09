@@ -11,7 +11,7 @@ const STATUS_HEADER = /^@HR \{((?:\s*"(?:s|q|v)"\s*:\s*\d+\s*,|\s*"t"\s*:\s*"STA
 
 // Pybricks profile >= 1.3: command 6 writes stdin; event 1 carries stdout.
 export class SpikeTransport extends EventTarget {
-  constructor({ statusTimeoutMs = 3000, inputTimeoutMs = 1200 } = {}) {
+  constructor({ statusTimeoutMs = 3000, inputTimeoutMs = 1200, writeTimeoutMs = 1800 } = {}) {
     super();
     this.connected = false;
     this.requiresInputLease = true;
@@ -24,6 +24,8 @@ export class SpikeTransport extends EventTarget {
     this.statusTimeoutMs = statusTimeoutMs;
     this.gattProperties = null;
     this.inputTimeoutMs = inputTimeoutMs;
+    this.writeTimeoutMs = writeTimeoutMs;
+    this.activeWrite = null;
     this.sentBytes = 0;
     this.helloEndCount = null;
     this.helloSession = null;
@@ -155,11 +157,17 @@ export class SpikeTransport extends EventTarget {
     }
     let index;
     while ((index = this.buffer.indexOf("\n")) >= 0) {
-      const line = this.buffer.slice(0, index).trim();
+      let line = this.buffer.slice(0, index).trim();
       this.buffer = this.buffer.slice(index + 1);
       if (!line) continue;
       // User print/debug output is allowed; protocol messages have a fixed prefix.
       if (!line.startsWith("@HR ")) { emit(this, "log", { message: line }); continue; }
+      const nextFrame = line.indexOf("@HR ", 4);
+      if (nextFrame > 0 && this.discardBrokenStatus(line.slice(0, nextFrame))) {
+        // A truncated telemetry line can be followed by a complete INPUT or
+        // control frame. Parse that frame normally, preserving its session.
+        line = line.slice(nextFrame);
+      }
       let message;
       try { message = JSON.parse(line.slice(4)); } catch { /* handled below */ }
       if (!message || typeof message !== "object" || Array.isArray(message)) {
@@ -250,6 +258,26 @@ export class SpikeTransport extends EventTarget {
     });
   }
 
+  async writePacket(packet, type, offset) {
+    this.activeWrite = { type, offset, size: packet.length, startedAt: Date.now() };
+    let timer;
+    try {
+      await Promise.race([
+        this.characteristic.writeValueWithResponse(packet),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const error = new Error("Bluetooth chưa hoàn tất thao tác ghi; đã ngừng phiên gửi.");
+            error.code = "GATT_WRITE_TIMEOUT";
+            reject(error);
+          }, this.writeTimeoutMs);
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+      this.activeWrite = null;
+    }
+  }
+
   async drain() {
     if (this.draining) return;
     this.draining = true;
@@ -281,7 +309,7 @@ export class SpikeTransport extends EventTarget {
             // Notifications may arrive before the GATT Promise resolves.
             // A rejected write ends the whole connection without retrying it.
             this.sentBytes = (this.sentBytes + chunk.length) & 65535;
-            await this.characteristic.writeValueWithResponse(packet);
+            await this.writePacket(packet, item.type, offset);
             if (this.stdinFlow) await this.waitForInput((this.inputBase + this.sentBytes) & 65535);
             // Give the hub's 10ms safety/input loop time to drain stdin. Also
             // pace across JSON-line boundaries, including queued heartbeats.
@@ -322,5 +350,5 @@ export class SpikeTransport extends EventTarget {
     this.buffer = ""; this.decoder = new TextDecoder(); this.lastStdoutAt = null; this.droppedStatus = 0;
   }
 
-  getDiagnostics() { return { transportVersion: 16, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length, sentBytes: this.sentBytes, hubInputCount: this.hubInputCount, droppedStatus: this.droppedStatus, stdoutAgeMs: this.lastStdoutAt === null ? null : Date.now() - this.lastStdoutAt }; }
+  getDiagnostics() { return { transportVersion: 17, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length, activeWrite: this.activeWrite, sentBytes: this.sentBytes, hubInputCount: this.hubInputCount, droppedStatus: this.droppedStatus, stdoutAgeMs: this.lastStdoutAt === null ? null : Date.now() - this.lastStdoutAt }; }
 }

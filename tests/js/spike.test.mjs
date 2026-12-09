@@ -266,6 +266,38 @@ test("SPIKE stdout parser handles split UTF-8, combined lines, and debug output"
   assert.equal(messages.length, 2); assert.equal(messages[0].message, "Não phụ"); assert.equal(logs[0].message, "debug");
 });
 
+test("SPIKE recovers a complete INPUT after truncated STATUS without acknowledging an action", async () => {
+  const transport = new SpikeTransport(), received = [], errors = [];
+  transport.helloSession = transport.flowSession = 8164049;
+  transport.stdinFlow = true;
+  transport.hubInputCount = 1878;
+  transport.addEventListener("message", (event) => received.push(event.detail));
+  transport.addEventListener("error", (event) => errors.push(event.detail));
+  const pending = transport.waitForInput(1897);
+  const wire = '@HR {"q":18,"s":8164049,"t":"STATUS","nodes":[{"moto@HR {"n":1897,"t":"INPUT","s":8164049,"v":1}\n';
+  const bytes = new TextEncoder().encode(wire);
+  for (let i = 0; i < bytes.length; i += 9) {
+    transport.receive(new DataView(Uint8Array.of(1, ...bytes.subarray(i, i + 9)).buffer));
+  }
+  await pending;
+  assert.equal(transport.hubInputCount, 1897);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(received, []);
+});
+
+test("SPIKE times out a stuck GATT write without sending a retry or another command", async () => {
+  const transport = new SpikeTransport({ writeTimeoutMs: 30 }), writes = [], errors = [];
+  transport.connected = true;
+  transport.characteristic = { writeValueWithResponse(packet) { writes.push(packet); return new Promise(() => {}); } };
+  transport.addEventListener("error", (event) => errors.push(event.detail));
+  const first = assert.rejects(transport.send({ v: 1, s: 4, q: 1, t: "PING" }), /Bluetooth chưa hoàn tất/);
+  const second = assert.rejects(transport.send({ v: 1, s: 4, q: 2, t: "PING" }), /Lỗi ghi Bluetooth/);
+  await Promise.all([first, second]);
+  assert.equal(writes.length, 1);
+  assert.equal(errors[0].code, "GATT_WRITE_TIMEOUT");
+  assert.equal(transport.connected, false);
+});
+
 test("SPIKE schedules a PING on hub status and honors the advertised bounded heartbeat window", async (t) => {
   const ctl = new SpikeController(logger);
   const hub = new SpikeSimulator({ prepareMs: 10 });
