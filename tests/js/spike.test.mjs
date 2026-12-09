@@ -285,6 +285,26 @@ test("SPIKE recovers a complete INPUT after truncated STATUS without acknowledgi
   assert.deepEqual(received, []);
 });
 
+test("SPIKE receives READY after the exact truncated INPUT prefix from the supplied log", () => {
+  const transport = new SpikeTransport(), messages = [], errors = [];
+  transport.helloSession = 126527663;
+  transport.helloEndCount = 80;
+  transport.addEventListener("message", (event) => messages.push(event.detail));
+  transport.addEventListener("error", (event) => errors.push(event.detail));
+  const ready = { v: 1, q: 1, s: 126527663, t: "READY", inputCount: 99, helloInputCount: 80, stdinFlow: 1 };
+  const bytes = new TextEncoder().encode('@HR {"n": 119, "t": "INPUT", "s"@HR ' + JSON.stringify(ready) + '\n');
+  for (let i = 0; i < bytes.length; i += 11) {
+    transport.receive(new DataView(Uint8Array.of(1, ...bytes.subarray(i, i + 11)).buffer));
+  }
+  assert.deepEqual(errors, []);
+  assert.deepEqual(messages, [ready]);
+  assert.equal(transport.hubInputCount, 99);
+  assert.equal(transport.lastInput, null);
+  const corrupt = '@HR {"q":1,"t":"DONE"@HR ' + JSON.stringify(ready) + '\n';
+  transport.receive(new DataView(Uint8Array.of(1, ...new TextEncoder().encode(corrupt)).buffer));
+  assert.equal(errors[0].code, "BAD_JSON");
+});
+
 test("SPIKE times out a stuck GATT write without sending a retry or another command", async () => {
   const transport = new SpikeTransport({ writeTimeoutMs: 30 }), writes = [], errors = [];
   transport.connected = true;

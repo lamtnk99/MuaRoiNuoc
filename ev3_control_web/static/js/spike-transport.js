@@ -8,6 +8,7 @@ const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Recognize the flat header before the nodes array, even if the array was
 // truncated. Commands and acknowledgements never match this telemetry shape.
 const STATUS_HEADER = /^@HR \{((?:\s*"(?:s|q|v)"\s*:\s*\d+\s*,|\s*"t"\s*:\s*"STATUS"\s*,){2,4})\s*"nodes"\s*:\s*\[/;
+const INPUT_PREFIX = /^@HR \{\s*"n"\s*:\s*\d{1,5}\s*,\s*"t"\s*:\s*"INPUT"\s*,\s*"s"\s*(?::\s*\d*)?\s*$/;
 
 // Pybricks profile >= 1.3: command 6 writes stdin; event 1 carries stdout.
 export class SpikeTransport extends EventTarget {
@@ -163,7 +164,7 @@ export class SpikeTransport extends EventTarget {
       // User print/debug output is allowed; protocol messages have a fixed prefix.
       if (!line.startsWith("@HR ")) { emit(this, "log", { message: line }); continue; }
       const nextFrame = line.indexOf("@HR ", 4);
-      if (nextFrame > 0 && this.discardBrokenStatus(line.slice(0, nextFrame))) {
+      if (nextFrame > 0 && (this.discardBrokenStatus(line.slice(0, nextFrame)) || this.discardBrokenInput(line.slice(0, nextFrame)))) {
         // A truncated telemetry line can be followed by a complete INPUT or
         // control frame. Parse that frame normally, preserving its session.
         line = line.slice(nextFrame);
@@ -198,6 +199,13 @@ export class SpikeTransport extends EventTarget {
       }
       emit(this, "message", message);
     }
+  }
+
+  discardBrokenInput(line) {
+    if (this.helloSession == null || !INPUT_PREFIX.test(line)) return false;
+    // A truncated credit is discarded, never used to advance the send count.
+    emit(this, "log", { direction: "RX", event: "INPUT_DROPPED", message: line.slice(0, 420) });
+    return true;
   }
 
   discardBrokenStatus(line) {
@@ -350,5 +358,5 @@ export class SpikeTransport extends EventTarget {
     this.buffer = ""; this.decoder = new TextDecoder(); this.lastStdoutAt = null; this.droppedStatus = 0;
   }
 
-  getDiagnostics() { return { transportVersion: 17, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length, activeWrite: this.activeWrite, sentBytes: this.sentBytes, hubInputCount: this.hubInputCount, droppedStatus: this.droppedStatus, stdoutAgeMs: this.lastStdoutAt === null ? null : Date.now() - this.lastStdoutAt }; }
+  getDiagnostics() { return { transportVersion: 18, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length, activeWrite: this.activeWrite, sentBytes: this.sentBytes, hubInputCount: this.hubInputCount, droppedStatus: this.droppedStatus, stdoutAgeMs: this.lastStdoutAt === null ? null : Date.now() - this.lastStdoutAt }; }
 }

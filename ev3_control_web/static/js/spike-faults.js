@@ -1,7 +1,7 @@
 const PROTOCOL_EVENTS = new Set([
   "BLE", "HUB_STATUS", "START_PROGRAM", "HELLO", "READY", "RUN", "ACK", "DONE", "STOP", "ERROR",
   "GATT_WRITE", "STDIN_FLOW", "BAD_JSON", "STDOUT_OVERFLOW", "PING", "PONG",
-  "STALE_STATUS_DROPPED", "STATUS_DROPPED",
+  "STALE_STATUS_DROPPED", "STATUS_DROPPED", "INPUT_DROPPED",
 ]);
 
 const clip = (value, size) => String(value ?? "").slice(0, size);

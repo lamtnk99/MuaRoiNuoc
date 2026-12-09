@@ -1,6 +1,6 @@
-import { SpikeTransport } from "./spike-transport.js?v=spike-17";
-import { SpikeController } from "./spike-controller.js?v=spike-17";
-import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-17";
+import { SpikeTransport } from "./spike-transport.js?v=spike-18";
+import { SpikeController } from "./spike-controller.js?v=spike-18";
+import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-18";
 import { SpikeSimulator } from "./spike-simulator.js?v=spike-13";
 import { DebugLogger } from "./logger.js";
 import { initRobotAdmin } from "./robot-admin.js?v=robot-2";
