@@ -27,6 +27,8 @@ export class SpikeTransport extends EventTarget {
     this.inputTimeoutMs = inputTimeoutMs;
     this.writeTimeoutMs = writeTimeoutMs;
     this.activeWrite = null;
+    this.lastWrite = null;
+    this.compactPing = false;
     this.sentBytes = 0;
     this.helloEndCount = null;
     this.helloSession = null;
@@ -191,6 +193,7 @@ export class SpikeTransport extends EventTarget {
       if (message.v === 1 && message.t === "READY" && message.s === this.helloSession && message.stdinFlow === 1 && this.helloEndCount !== null &&
         [message.inputCount, message.helloInputCount].every((n) => Number.isInteger(n) && n >= 0 && n <= 65535)) {
         this.stdinFlow = true;
+        this.compactPing = message.compactPing === 1;
         this.flowSession = message.s;
         this.inputBase = (message.helloInputCount - this.helloEndCount) & 65535;
         this.hubInputCount = this.lastInput?.s === message.s ? this.lastInput.n : message.inputCount;
@@ -230,7 +233,13 @@ export class SpikeTransport extends EventTarget {
 
   send(message, { priority = false } = {}) {
     if (!this.connected) return Promise.reject(new Error("SPIKE chưa kết nối"));
-    const bytes = new TextEncoder().encode(`${JSON.stringify(message)}\n`);
+    // Enable only after a matching READY advertises support. Session and
+    // sequence fit one 19-byte payload including newline. RUN/STOP stay JSON.
+    const compact = this.compactPing && this.stdinFlow && message.v === 1 && message.t === "PING" &&
+      message.s === this.flowSession && Number.isInteger(message.q) && message.q > 0 && message.q <= 1073741823;
+    const line = compact ? `@P${message.s.toString(16).padStart(8, "0")}${message.q.toString(16).padStart(8, "0")}\n`
+      : `${JSON.stringify(message)}\n`;
+    const bytes = new TextEncoder().encode(line);
     if (bytes.length > 512) return Promise.reject(new Error("Lệnh SPIKE quá dài"));
     return new Promise((resolve, reject) => {
       (priority ? this.priority : this.queue).push({ type: message.t, session: message.s, bytes, resolve, reject });
@@ -268,6 +277,10 @@ export class SpikeTransport extends EventTarget {
 
   async writePacket(packet, type, offset) {
     this.activeWrite = { type, offset, size: packet.length, startedAt: Date.now() };
+    const started = performance.now();
+    const write = { type, offset, size: packet.length,
+      expectedCredit: this.stdinFlow ? (this.inputBase + this.sentBytes) & 65535 : null };
+    let outcome = "complete";
     let timer;
     try {
       await Promise.race([
@@ -280,8 +293,14 @@ export class SpikeTransport extends EventTarget {
           }, this.writeTimeoutMs);
         }),
       ]);
+    } catch (error) {
+      outcome = error.code === "GATT_WRITE_TIMEOUT" ? "timeout" : "failed";
+      throw error;
     } finally {
       clearTimeout(timer);
+      this.lastWrite = { ...write, elapsedMs: Math.max(0, Math.round(performance.now() - started)), outcome,
+        read: this.hubInputCount, visibility: globalThis.document?.visibilityState ?? "unknown",
+        gattConnected: this.device?.gatt?.connected ?? null };
       this.activeWrite = null;
     }
   }
@@ -303,6 +322,7 @@ export class SpikeTransport extends EventTarget {
             this.helloEndCount = (this.sentBytes + item.bytes.length) & 65535;
             this.helloSession = item.session;
             this.stdinFlow = false; this.flowSession = null; this.lastInput = null;
+            this.compactPing = false;
           }
           // Finish a complete JSON line before the next priority command.
           const payloadSize = Math.min(STDIN_PACKET_BYTES, this.maxWrite) - 1;
@@ -354,9 +374,10 @@ export class SpikeTransport extends EventTarget {
     this.hubStatus = null;
     this.gattProperties = null;
     this.stdinFlow = false; this.flowSession = null; this.lastInput = null;
+    this.compactPing = false; this.lastWrite = null;
     this.sentBytes = 0; this.helloEndCount = null; this.helloSession = null;
     this.buffer = ""; this.decoder = new TextDecoder(); this.lastStdoutAt = null; this.droppedStatus = 0;
   }
 
-  getDiagnostics() { return { transportVersion: 18, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length, activeWrite: this.activeWrite, sentBytes: this.sentBytes, hubInputCount: this.hubInputCount, droppedStatus: this.droppedStatus, stdoutAgeMs: this.lastStdoutAt === null ? null : Date.now() - this.lastStdoutAt }; }
+  getDiagnostics() { return { transportVersion: 19, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, compactPing: this.compactPing, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length, activeWrite: this.activeWrite, lastWrite: this.lastWrite, sentBytes: this.sentBytes, hubInputCount: this.hubInputCount, droppedStatus: this.droppedStatus, stdoutAgeMs: this.lastStdoutAt === null ? null : Date.now() - this.lastStdoutAt }; }
 }

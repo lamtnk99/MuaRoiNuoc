@@ -98,6 +98,20 @@ class SpikeFaultEvent(BaseModel):
     message: str = Field(max_length=420)
 
 
+class SpikeWriteReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    type: str = Field(max_length=16)
+    offset: int = Field(ge=0, le=512)
+    size: int = Field(ge=1, le=512)
+    expectedCredit: int | None = Field(ge=0, le=65535)
+    elapsedMs: int = Field(ge=0)
+    outcome: Literal["complete", "timeout", "failed"]
+    read: int = Field(ge=0, le=65535)
+    visibility: Literal["visible", "hidden", "prerender", "unknown"]
+    gattConnected: bool | None
+
+
 class SpikeFaultReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -121,6 +135,8 @@ class SpikeFaultReport(BaseModel):
     transport_version: int | None = Field(default=None, ge=1)
     dropped_status: int | None = Field(default=None, ge=0)
     heartbeat_queued: bool | None = None
+    compact_ping: bool | None = None
+    last_write: SpikeWriteReport | None = None
     expected: list[Annotated[int, Field(ge=1, le=8)]] = Field(max_length=8)
     counters: dict[Literal["sent", "read", "expected"], int] = Field(max_length=3)
     wire: str = Field(max_length=420)

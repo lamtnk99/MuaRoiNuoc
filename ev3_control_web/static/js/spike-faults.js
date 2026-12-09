@@ -31,6 +31,7 @@ export function bindSpikeFaultReports(controller, source, getCsrfToken) {
       ping_age_ms: age(diagnostics.lastPingAgeMs), transport_version: diagnostics.transportVersion,
       dropped_status: diagnostics.droppedStatus,
       heartbeat_queued: diagnostics.heartbeatQueued,
+      compact_ping: diagnostics.compactPing, last_write: diagnostics.lastWrite,
       expected: diagnostics.expected ?? [], wire: clip(detail.wire, 420), recent,
       counters: { sent: diagnostics.sentBytes, read: diagnostics.hubInputCount, expected: detail.expectedCredit },
     };

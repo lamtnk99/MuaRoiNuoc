@@ -180,6 +180,17 @@ class HostOutput:
             self.current = b""
 
 
+def parse_host_line(line):
+    # Check digits before int(): Pybricks has no large-integer support.
+    text = str(line, "utf-8")
+    if text.startswith("@P"):
+        if (len(text) != 18 or text[2] not in "0123" or text[10] not in "0123"
+                or any(c not in "0123456789abcdef" for c in text[2:])):
+            raise ValueError("Invalid compact heartbeat")
+        return {"v": VERSION, "s": int(text[2:10], 16), "q": int(text[10:18], 16), "t": "PING"}
+    return json.loads(text)
+
+
 def run_hub():
     hub = PrimeHub()
     hub.display.number(HUB_ID)
@@ -211,7 +222,7 @@ def run_hub():
                     if not discard_line and line:
                         try:
                             # Pybricks bytes/bytearray have no decode() method.
-                            message = json.loads(str(line, "utf-8"))
+                            message = parse_host_line(line)
                             coordinator.handle(message, now)
                             if isinstance(message, dict) and message.get("t") == "HELLO" and coordinator.session == message.get("s"):
                                 hello_count = input_count
@@ -255,6 +266,7 @@ def run_hub():
                 for message in outputs:
                     if message["t"] == "READY":
                         message["stdinFlow"] = 1
+                        message["compactPing"] = 1
                         message["hostInputLease"] = 1
                         message["masterBuild"] = "spike-master-input-lease-1-speaker-stop-1-per-hub-motor-1"
                         message["speakerStop"] = 1

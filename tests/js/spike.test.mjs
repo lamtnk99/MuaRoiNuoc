@@ -315,6 +315,65 @@ test("SPIKE times out a stuck GATT write without sending a retry or another comm
   await Promise.all([first, second]);
   assert.equal(writes.length, 1);
   assert.equal(errors[0].code, "GATT_WRITE_TIMEOUT");
+  assert.equal(transport.getDiagnostics().lastWrite.outcome, "timeout");
+  assert.ok(transport.getDiagnostics().lastWrite.elapsedMs >= 20);
+  assert.equal(transport.activeWrite, null);
+  assert.equal(transport.connected, false);
+});
+
+test("SPIKE negotiates a complete one-packet PING and keeps RUN/STOP as JSON", async () => {
+  const transport = new SpikeTransport(), writes = [];
+  transport.connected = true;
+  transport.characteristic = Object.assign(new EventTarget(), { async writeValueWithResponse(packet) {
+    writes.push(packet.slice());
+    if (transport.stdinFlow) hubReply(transport, { v: 1, s: 7, t: "INPUT", n: transport.sentBytes });
+  } });
+  await transport.send({ v: 1, s: 7, q: 1, t: "HELLO" });
+  const helloCount = transport.sentBytes;
+  hubReply(transport, { v: 1, s: 7, q: 1, t: "READY", stdinFlow: 1, compactPing: 1,
+    helloInputCount: helloCount, inputCount: helloCount });
+  assert.equal(transport.compactPing, true);
+  writes.length = 0;
+  await transport.send({ v: 1, s: 7, q: 1073741823, t: "PING" });
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].length, 20);
+  assert.equal(new TextDecoder().decode(writes[0].subarray(1)), "@P000000073fffffff\n");
+  assert.equal(transport.lastWrite.outcome, "complete");
+  const stop = { v: 1, s: 7, q: 3, t: "STOP" };
+  writes.length = 0;
+  await transport.send(stop);
+  assert.equal(new TextDecoder().decode(Uint8Array.from(writes.flatMap(p => [...p.subarray(1)]))), JSON.stringify(stop) + "\n");
+  await transport.disconnect();
+  assert.equal(transport.compactPing, false);
+});
+
+test("SPIKE keeps JSON PING on a master without compact capability", async () => {
+  const transport = new SpikeTransport(), writes = [];
+  transport.connected = true;
+  transport.characteristic = { async writeValueWithResponse(packet) {
+    writes.push(...packet.subarray(1));
+    if (transport.stdinFlow) hubReply(transport, { v: 1, s: 7, t: "INPUT", n: transport.sentBytes });
+  } };
+  await transport.send({ v: 1, s: 7, q: 1, t: "HELLO" });
+  const count = transport.sentBytes;
+  hubReply(transport, { v: 1, s: 7, q: 1, t: "READY", stdinFlow: 1, helloInputCount: count, inputCount: count });
+  writes.length = 0;
+  const ping = { v: 1, s: 7, q: 2, t: "PING" };
+  await transport.send(ping);
+  assert.equal(new TextDecoder().decode(Uint8Array.from(writes)), JSON.stringify(ping) + "\n");
+});
+
+test("SPIKE retains consumption evidence when Windows never finishes a GATT write", async () => {
+  const transport = new SpikeTransport({ writeTimeoutMs: 30 });
+  transport.connected = true; transport.stdinFlow = true; transport.flowSession = 7; transport.compactPing = true;
+  transport.characteristic = { writeValueWithResponse() {
+    hubReply(transport, { v: 1, s: 7, t: "INPUT", n: transport.sentBytes });
+    return new Promise(() => {});
+  } };
+  await assert.rejects(transport.send({ v: 1, s: 7, q: 2, t: "PING" }), /Bluetooth chưa hoàn tất/);
+  assert.equal(transport.lastWrite.expectedCredit, 19);
+  assert.equal(transport.lastWrite.read, 19);
+  assert.equal(transport.lastWrite.outcome, "timeout");
   assert.equal(transport.connected, false);
 });
 
@@ -357,6 +416,8 @@ test("SPIKE reports the malformed wire frame and active command once before a di
   await ctl.connect(transport, { expected: [1] });
   const attempt = assert.rejects(ctl.prepareMaster(), /JSON/);
   logger.add({ direction: "TX", event: "PING", message: "PING trace" });
+  transport.lastWrite = { type: "PING", offset: 0, size: 20, expectedCredit: 19,
+    elapsedMs: 1800, outcome: "timeout", read: 19, visibility: "visible", gattConnected: true };
   for (let i = 0; i < 15; i++) logger.add({ event: "HUB_STATUS", message: `status ${i}` });
   const raw = '@HR {"t":"STATUS"';
   transport.receive(new DataView(Uint8Array.of(1, ...new TextEncoder().encode(raw + "\n")).buffer));
@@ -366,6 +427,7 @@ test("SPIKE reports the malformed wire frame and active command once before a di
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, "/api/admin/robot-faults");
   assert.equal(requests[0].options.headers["X-CSRF-Token"], "test-csrf");
+  assert.deepEqual(requests[0].body.last_write, transport.lastWrite);
   assert.equal(requests[0].body.recent.filter((entry) => entry.event === "HUB_STATUS").length, 1);
   assert.ok(requests[0].body.recent.some((entry) => entry.event === "PING"));
   const { phase, code, command, wire, firmware, expected } = requests[0].body;
