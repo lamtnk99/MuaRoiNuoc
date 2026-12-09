@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ev3-control-web"
-version = "2.5.4"
+version = "2.5.5"
 description = "Website Hon Roi Nhan Hoa dieu khien EV3 va nhieu SPIKE Prime qua Pybricks"
 readme = "README.md"
 requires-python = ">=3.12"

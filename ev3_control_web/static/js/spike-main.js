@@ -1,5 +1,6 @@
-import { SpikeTransport } from "./spike-transport.js?v=spike-11";
-import { SpikeController } from "./spike-controller.js?v=spike-13";
+import { SpikeTransport } from "./spike-transport.js?v=spike-14";
+import { SpikeController } from "./spike-controller.js?v=spike-14";
+import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-14";
 import { SpikeSimulator } from "./spike-simulator.js?v=spike-13";
 import { DebugLogger } from "./logger.js";
 import { initRobotAdmin } from "./robot-admin.js?v=robot-2";
@@ -238,6 +239,7 @@ async function bootstrap() {
   if (!response.ok) throw new Error("Không tải được cấu hình robot và tích trò.");
   const config = await response.json(); games = config.games;
   admin = initRobotAdmin({ config, csrf: session.csrfToken, spikeController: controller, onSaved: () => { renderGames(); render(); } });
+  bindSpikeFaultReports(controller, "robot-admin", () => session.csrfToken);
   renderGames();
   controller.addEventListener("state", () => { if (["fault", "disconnected"].includes(controller.state)) { interrupted = true; } render(); });
   controller.addEventListener("nodes", renderNodes);

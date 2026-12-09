@@ -5,8 +5,9 @@ import { SequenceCounter } from "./protocol.js";
 import { waitForPerformanceCompletion } from "./performance.js";
 import { SimulatorTransport } from "./simulator.js";
 import { SerialSelectionMode, SerialTransport } from "./transport.js";
-import { SpikeController } from "./spike-controller.js?v=spike-13";
-import { SpikeTransport } from "./spike-transport.js?v=spike-11";
+import { SpikeController } from "./spike-controller.js?v=spike-14";
+import { SpikeTransport } from "./spike-transport.js?v=spike-14";
+import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-14";
 import { SpikeSimulator } from "./spike-simulator.js?v=spike-13";
 import { defaultRobots, targetsForGame } from "./robot-config.js?v=robot-1";
 
@@ -520,6 +521,7 @@ async function prepareSpike() {
 function bindController() {
   if (state.controller) return;
   state.controller = state.platform === "spike" ? new SpikeController(state.logger) : new Ev3Controller(state.config, state.logger, sequenceCounter());
+  if (state.platform === "spike") bindSpikeFaultReports(state.controller, "performance", () => state.session?.csrfToken);
   state.controller.addEventListener("state", () => {
     if ([ControllerState.FAULT, ControllerState.DISCONNECTED].includes(state.controller.state)) state.audio.stop(0.05, "fault");
     renderOperator();

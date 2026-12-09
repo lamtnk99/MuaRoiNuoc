@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import logging
 import os
 import time
 from collections import defaultdict, deque
 from pathlib import Path
 from typing import Annotated, Literal
+from uuid import uuid4
 
 from fastapi import FastAPI, File, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -14,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import __version__
 from .config import PROTOCOL_VERSION, get_default_config
-from .pybricks.core import MAX_ACTION_TIMEOUT_MS
+from .pybricks.core import MAX_ACTION_TIMEOUT_MS, MAX_WIRE_ID
 from .security import SESSION_COOKIE, SESSION_MAX_AGE, Session, SessionSigner, hash_password, verify_password
 from .storage import MAX_AUDIO_BYTES, AppStorage
 from .spike import build_program
@@ -88,6 +90,37 @@ class ExperienceSurveyResponse(BaseModel):
     next: SurveyChoice
 
 
+class SpikeFaultEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    at: str = Field(max_length=32)
+    event: str = Field(max_length=40)
+    message: str = Field(max_length=420)
+
+
+class SpikeFaultReport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["performance", "robot-admin"]
+    phase: str = Field(max_length=32)
+    code: str = Field(max_length=40)
+    message: str = Field(max_length=500)
+    session: int = Field(ge=0, le=MAX_WIRE_ID)
+    command: str = Field(max_length=16)
+    sequence: int = Field(ge=0, le=MAX_WIRE_ID)
+    firmware: str = Field(max_length=48)
+    profile: str = Field(max_length=32)
+    master_build: str = Field(max_length=80)
+    slot: int | None = Field(ge=0, le=255)
+    running: bool | None
+    heartbeat_age_ms: int | None = Field(ge=0)
+    stdout_age_ms: int | None = Field(ge=0)
+    expected: list[Annotated[int, Field(ge=1, le=8)]] = Field(max_length=8)
+    counters: dict[Literal["sent", "read", "expected"], int] = Field(max_length=3)
+    wire: str = Field(max_length=420)
+    recent: list[SpikeFaultEvent] = Field(max_length=12)
+
+
 def _session(request: Request) -> Session | None:
     return signer.verify(request.cookies.get(SESSION_COOKIE))
 
@@ -114,6 +147,14 @@ def _is_local_request(request: Request) -> bool:
 def _secure_cookie(request: Request) -> bool:
     forwarded = request.headers.get("x-forwarded-proto", "").split(",", 1)[0].strip()
     return (forwarded or request.url.scheme) == "https"
+
+
+@app.post("/api/admin/robot-faults", status_code=201)
+async def record_spike_fault(body: SpikeFaultReport, request: Request, x_csrf_token: str | None = Header(default=None)) -> dict:
+    _require_csrf(request, x_csrf_token)
+    incident_id = uuid4().hex[:12]
+    logging.getLogger("uvicorn.error").warning("SPIKE_FAULT id=%s %s", incident_id, body.model_dump_json())
+    return {"id": incident_id}
 
 
 def _set_session_cookie(response: Response, request: Request, token: str) -> None:

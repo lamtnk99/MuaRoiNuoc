@@ -34,6 +34,7 @@ export class SpikeTransport extends EventTarget {
     this.draining = false;
     this.decoder = new TextDecoder();
     this.buffer = "";
+    this.lastStdoutAt = null;
     this.onNotification = (event) => this.receive(event.target.value);
     this.onDisconnect = () => this.closed("SPIKE đã mất kết nối Bluetooth");
   }
@@ -140,8 +141,14 @@ export class SpikeTransport extends EventTarget {
       return;
     }
     if (bytes[0] !== 1) return;
+    this.lastStdoutAt = Date.now();
     this.buffer += this.decoder.decode(bytes.subarray(1), { stream: true });
-    if (this.buffer.length > 8192) { this.buffer = ""; emit(this, "error", { error: new Error("Phản hồi SPIKE quá dài") }); return; }
+    if (this.buffer.length > 8192) {
+      const line = this.buffer;
+      this.buffer = "";
+      this.invalidStdout("STDOUT_OVERFLOW", "Phản hồi SPIKE quá dài", line);
+      return;
+    }
     let index;
     while ((index = this.buffer.indexOf("\n")) >= 0) {
       const line = this.buffer.slice(0, index).trim();
@@ -149,32 +156,40 @@ export class SpikeTransport extends EventTarget {
       if (!line) continue;
       // User print/debug output is allowed; protocol messages have a fixed prefix.
       if (!line.startsWith("@HR ")) { emit(this, "log", { message: line }); continue; }
-      try {
-        const message = JSON.parse(line.slice(4));
-        if (message.v === 1 && message.t === "INPUT" && Number.isInteger(message.n) && message.n >= 0 && message.n <= 65535) {
-          this.lastInput = message;
-          if (this.stdinFlow && message.s === this.flowSession) {
-            const advance = (message.n - this.hubInputCount) & 65535;
-            if (advance > 0 && advance < 32768) {
-              this.hubInputCount = message.n;
-              emit(this, "inputcredit", { session: message.s, count: message.n });
-            }
-          }
-          continue;
-        }
-        if (message.v === 1 && message.t === "READY" && message.s === this.helloSession && message.stdinFlow === 1 && this.helloEndCount !== null &&
-          [message.inputCount, message.helloInputCount].every((n) => Number.isInteger(n) && n >= 0 && n <= 65535)) {
-          this.stdinFlow = true;
-          this.flowSession = message.s;
-          this.inputBase = (message.helloInputCount - this.helloEndCount) & 65535;
-          this.hubInputCount = this.lastInput?.s === message.s ? this.lastInput.n : message.inputCount;
-          emit(this, "inputcredit", { session: message.s, count: this.hubInputCount });
-          emit(this, "log", { direction: "STATE", event: "STDIN_FLOW", message: "Hub xác nhận từng gói stdin; web chờ hub đọc xong trước khi gửi tiếp." });
-        }
-        emit(this, "message", message);
+      let message;
+      try { message = JSON.parse(line.slice(4)); } catch { /* handled below */ }
+      if (!message || typeof message !== "object" || Array.isArray(message)) {
+        this.invalidStdout("BAD_JSON", "Phản hồi JSON của SPIKE không hợp lệ", line);
+        continue;
       }
-      catch { emit(this, "error", { error: new Error("Phản hồi JSON của SPIKE không hợp lệ") }); }
+      if (message.v === 1 && message.t === "INPUT" && Number.isInteger(message.n) && message.n >= 0 && message.n <= 65535) {
+        this.lastInput = message;
+        if (this.stdinFlow && message.s === this.flowSession) {
+          const advance = (message.n - this.hubInputCount) & 65535;
+          if (advance > 0 && advance < 32768) {
+            this.hubInputCount = message.n;
+            emit(this, "inputcredit", { session: message.s, count: message.n });
+          }
+        }
+        continue;
+      }
+      if (message.v === 1 && message.t === "READY" && message.s === this.helloSession && message.stdinFlow === 1 && this.helloEndCount !== null &&
+        [message.inputCount, message.helloInputCount].every((n) => Number.isInteger(n) && n >= 0 && n <= 65535)) {
+        this.stdinFlow = true;
+        this.flowSession = message.s;
+        this.inputBase = (message.helloInputCount - this.helloEndCount) & 65535;
+        this.hubInputCount = this.lastInput?.s === message.s ? this.lastInput.n : message.inputCount;
+        emit(this, "inputcredit", { session: message.s, count: this.hubInputCount });
+        emit(this, "log", { direction: "STATE", event: "STDIN_FLOW", message: "Hub xác nhận từng gói stdin; web chờ hub đọc xong trước khi gửi tiếp." });
+      }
+      emit(this, "message", message);
     }
+  }
+
+  invalidStdout(code, message, line) {
+    const wire = line.startsWith("@HR ") ? line.slice(0, 420) : "";
+    emit(this, "log", { direction: "RX", event: code, message: wire || `Dòng stdout dài ${line.length} ký tự.` });
+    emit(this, "error", { error: new Error(message), code, wire });
   }
 
   send(message, { priority = false } = {}) {
@@ -204,7 +219,11 @@ export class SpikeTransport extends EventTarget {
       const credit = () => { if (consumed()) { cleanup(); resolve(); } };
       const disconnected = () => { cleanup(); reject(new Error("SPIKE đã ngắt khi chờ hub đọc stdin.")); };
       const timer = setTimeout(() => {
-        cleanup(); reject(new Error("Hub chưa xác nhận đọc gói stdin; đã dừng gửi để tránh đầy bộ đệm."));
+        cleanup();
+        const error = new Error("Hub chưa xác nhận đọc gói stdin; đã dừng gửi để tránh đầy bộ đệm.");
+        error.code = "STDIN_CREDIT_TIMEOUT";
+        error.expectedCredit = expected;
+        reject(error);
       }, this.inputTimeoutMs);
       this.addEventListener("inputcredit", credit);
       this.addEventListener("disconnect", disconnected);
@@ -220,6 +239,10 @@ export class SpikeTransport extends EventTarget {
         let offset = 0, packetSize = 0;
         try {
           if (item.type === "HELLO") {
+            // Re-preparing on a live BLE link can follow an incomplete line
+            // from the previous session. Start assembling stdout again here.
+            this.buffer = "";
+            this.decoder = new TextDecoder();
             this.helloEndCount = (this.sentBytes + item.bytes.length) & 65535;
             this.helloSession = item.session;
             this.stdinFlow = false; this.flowSession = null; this.lastInput = null;
@@ -248,7 +271,7 @@ export class SpikeTransport extends EventTarget {
           const failure = new Error(`Lỗi ghi ${item.type} qua Bluetooth (${packetSize} byte, vị trí ${offset}/${item.bytes.length}, chương trình ${this.hubRunning === null ? "chưa rõ" : this.hubRunning ? "đang chạy" : "đã dừng"}): ${error.name}: ${error.message}. Đóng các tab Pybricks Code, tắt/bật hub rồi thử lại.`, { cause: error });
           item.reject(failure);
           if (this.connected) {
-            emit(this, "error", { error: failure });
+            emit(this, "error", { error: failure, code: error.code ?? "GATT_WRITE_FAILED", command: item.type, expectedCredit: error.expectedCredit });
             this.closed("Lỗi ghi Bluetooth. Robot sẽ tự dừng khi hết tín hiệu.");
             this.device?.gatt?.disconnect();
           }
@@ -275,8 +298,8 @@ export class SpikeTransport extends EventTarget {
     this.gattProperties = null;
     this.stdinFlow = false; this.flowSession = null; this.lastInput = null;
     this.sentBytes = 0; this.helloEndCount = null; this.helloSession = null;
-    this.buffer = ""; this.decoder = new TextDecoder();
+    this.buffer = ""; this.decoder = new TextDecoder(); this.lastStdoutAt = null;
   }
 
-  getDiagnostics() { return { transportVersion: 11, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length }; }
+  getDiagnostics() { return { transportVersion: 14, hub: this.device?.name, firmware: this.firmware, profile: this.profile, hubMaxWrite: this.hubMaxWrite, maxWrite: this.maxWrite, stdinGapMs: STDIN_GAP_MS, stdinFlow: this.stdinFlow, hubRunning: this.hubRunning, hubStatus: this.hubStatus, gattProperties: this.gattProperties, connected: this.connected, queued: this.queue.length + this.priority.length, sentBytes: this.sentBytes, hubInputCount: this.hubInputCount, stdoutAgeMs: this.lastStdoutAt === null ? null : Date.now() - this.lastStdoutAt }; }
 }

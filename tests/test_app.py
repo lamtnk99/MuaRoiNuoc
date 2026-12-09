@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import tempfile
@@ -38,7 +39,7 @@ def test_health_and_default_protocol_schema() -> None:
     client = TestClient(app)
     assert client.get("/api/health").json() == {
         "status": "ok",
-        "appVersion": "2.5.4",
+        "appVersion": "2.5.5",
         "protocolVersion": "1",
     }
     payload = client.get("/api/default-config").json()
@@ -61,6 +62,26 @@ def test_admin_redirects_and_api_rejects_anonymous_user() -> None:
     assert response.status_code == 303
     assert response.headers["location"] == "/?login=1&next=/admin"
     assert client.get("/api/admin/games").status_code == 401
+
+
+def test_spike_fault_requires_operator_csrf_and_logs_one_structured_record(authenticated_client, caplog):
+    client, csrf = authenticated_client
+    path = "/api/admin/robot-faults"
+    fault = {"source": "performance", "phase": "handshaking", "code": "BAD_JSON", "message": "JSON lỗi",
+             "session": 74, "sequence": 1, "command": "HELLO", "firmware": "4.0.1", "profile": "1.5.0",
+             "master_build": "", "slot": 0, "running": True, "heartbeat_age_ms": 30, "stdout_age_ms": 2,
+             "expected": [1], "counters": {"sent": 6, "read": 4}, "wire": "@HR {\npartial", "recent": []}
+    assert TestClient(app).post(path, json=fault).status_code == 401
+    assert client.post(path, json=fault).status_code == 403
+    headers = {"X-CSRF-Token": csrf}
+    assert client.post(path, json={**fault, "wire": "x" * 421}, headers=headers).status_code == 422
+    result = client.post(path, json=fault, headers=headers)
+    assert result.status_code == 201
+    assert len(caplog.records) == 1
+    line = caplog.records[0].getMessage()
+    prefix = f"SPIKE_FAULT id={result.json()['id']} "
+    assert line.startswith(prefix) and "\n" not in line
+    assert json.loads(line[len(prefix):]) == fault
 
 
 def test_spike_page_and_download_require_operator() -> None:
@@ -93,7 +114,7 @@ def test_spike_page_has_operator_tools_and_all_assets(authenticated_client: tupl
     assert 'id="test-motor"' in response.text and 'id="stop"' in response.text
     assert 'id="prepare-master" disabled' in response.text
     assert 'id="master-version"' in response.text
-    assert '/static/js/spike-main.js?v=spike-13' in response.text
+    assert '/static/js/spike-main.js?v=spike-14' in response.text
     assert "SCENES" in response.text
     assert 'id="tab-spike"' in response.text and 'id="tab-ev3"' in response.text
     assert 'id="game-targets"' in response.text

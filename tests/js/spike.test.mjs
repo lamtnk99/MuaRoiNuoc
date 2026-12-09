@@ -3,6 +3,8 @@ import test from "node:test";
 import { SpikeController, SPIKE_MAX_WIRE_ID } from "../../ev3_control_web/static/js/spike-controller.js";
 import { SpikeSimulator } from "../../ev3_control_web/static/js/spike-simulator.js";
 import { SpikeTransport, PYBRICKS_COMMAND, PYBRICKS_CAPABILITIES } from "../../ev3_control_web/static/js/spike-transport.js";
+import { bindSpikeFaultReports } from "../../ev3_control_web/static/js/spike-faults.js";
+import { DebugLogger } from "../../ev3_control_web/static/js/logger.js";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const logger = { add() {} };
@@ -262,6 +264,48 @@ test("SPIKE stdout parser handles split UTF-8, combined lines, and debug output"
     transport.receive(new DataView(chunk.buffer));
   }
   assert.equal(messages.length, 2); assert.equal(messages[0].message, "Não phụ"); assert.equal(logs[0].message, "debug");
+});
+
+test("SPIKE reports the malformed wire frame and active command once before a disconnect", async (t) => {
+  const logger = new DebugLogger(), ctl = new SpikeController(logger), transport = new SpikeTransport();
+  transport.connect = async () => { transport.connected = true; transport.hubRunning = true; transport.firmware = "4.0.1"; };
+  transport.send = async () => {};
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push({ url, options, body: JSON.parse(options.body) });
+    return Response.json({ id: "trace1234" }, { status: 201 });
+  });
+  bindSpikeFaultReports(ctl, "performance", () => "test-csrf");
+  await ctl.connect(transport, { expected: [1] });
+  const attempt = assert.rejects(ctl.prepareMaster(), /JSON/);
+  const raw = '@HR {"t":"STATUS"';
+  transport.receive(new DataView(Uint8Array.of(1, ...new TextEncoder().encode(raw + "\n")).buffer));
+  await attempt;
+  transport.closed("BLE lost");
+  await sleep(0);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, "/api/admin/robot-faults");
+  assert.equal(requests[0].options.headers["X-CSRF-Token"], "test-csrf");
+  const { phase, code, command, wire, firmware, expected } = requests[0].body;
+  assert.deepEqual({ phase, code, command, wire, firmware, expected }, {
+    phase: "handshaking", code: "BAD_JSON", command: "HELLO", wire: raw, firmware: "4.0.1", expected: [1],
+  });
+  assert.match(logger.entries.find((entry) => entry.event === "VPS_LOG").message, /trace1234/);
+  await ctl.disconnect();
+});
+
+test("SPIKE re-preparing on the same link discards the previous incomplete stdout frame", async () => {
+  const transport = new SpikeTransport(), messages = [], errors = [];
+  transport.connected = true;
+  transport.characteristic = { async writeValueWithResponse() {} };
+  transport.addEventListener("message", (event) => messages.push(event.detail));
+  transport.addEventListener("error", (event) => errors.push(event.detail));
+  const receive = (line) => transport.receive(new DataView(Uint8Array.of(1, ...new TextEncoder().encode(line)).buffer));
+  receive('@HR {"s":1,"t":"STATUS"');
+  await transport.send({ v: 1, s: 2, q: 1, t: "HELLO" });
+  receive('@HR {"v":1,"s":2,"q":1,"t":"READY"}\n');
+  assert.deepEqual(errors, []);
+  assert.deepEqual(messages, [{ v: 1, s: 2, q: 1, t: "READY" }]);
 });
 
 test("SPIKE serializes fragmented GATT writes and gives STOP priority between lines", async () => {

@@ -39,14 +39,14 @@ export class SpikeController extends EventTarget {
         this.fail(new Error(event.detail.reason), "disconnected");
         emit(this, "nodes", { nodes: this.nodes }); emit(this, "disconnect", event.detail);
       },
-      error: (event) => this.fail(event.detail.error),
+      error: (event) => this.fail(event.detail.error, "fault", event.detail),
       inputcredit: (event) => {
         if (event.detail.session === this.session && ["handshaking", "ready", "sending", "running", "stopping"].includes(this.state)) this.lastReply = Date.now();
       },
       log: (event) => this.log(event.detail.direction || "RX", event.detail.event || "print", event.detail.message),
       hubstatus: (event) => {
         if (event.detail.batteryLow) this.log("ERROR", "battery", "Hub báo pin yếu.");
-        if (!event.detail.running && ["handshaking", "ready", "sending", "running", "stopping"].includes(this.state)) this.fail(new Error("Chương trình Pybricks đã dừng. Bấm Chạy master / Nhận READY để chạy lại chương trình đã nạp."));
+        if (!event.detail.running && ["handshaking", "ready", "sending", "running", "stopping"].includes(this.state)) this.fail(new Error("Chương trình Pybricks đã dừng. Bấm Chạy master / Nhận READY để chạy lại chương trình đã nạp."), "fault", { code: "PROGRAM_STOPPED" });
       },
     };
     for (const [type, handler] of Object.entries(this.handlers)) transport.addEventListener(type, handler);
@@ -165,7 +165,7 @@ export class SpikeController extends EventTarget {
     }
     if (message.t === "ERROR") {
       if (message.q < this.lastCommandQ && message.fatal !== true) return;
-      this.fail(new Error(message.message || "Hub báo lỗi")); return;
+      this.fail(new Error(message.message || "Hub báo lỗi"), "fault", { code: "HUB_ERROR" }); return;
     }
     const pending = this.pending;
     if (!pending || pending.q !== message.q) return;
@@ -197,7 +197,7 @@ export class SpikeController extends EventTarget {
   }
   heartbeat() {
     if (!this.connected || !["handshaking", "ready", "sending", "running", "stopping"].includes(this.state)) return;
-    if (Date.now() - this.lastReply > this.timings.watchdogMs) { this.fail(new Error("Mất phản hồi não chính. Các não sẽ tự dừng khi hết tín hiệu.")); return; }
+    if (Date.now() - this.lastReply > this.timings.watchdogMs) { this.fail(new Error("Mất phản hồi não chính. Các não sẽ tự dừng khi hết tín hiệu."), "fault", { code: "HEARTBEAT_TIMEOUT" }); return; }
     if (this.heartbeatQueued) return;
     let q;
     try { q = this.nextSequence(); } catch { return; }
@@ -210,11 +210,14 @@ export class SpikeController extends EventTarget {
     }).finally(() => { if (this.transport === transport && this.session === session) this.heartbeatQueued = false; });
   }
   cancelPending(error) { if (!this.pending) return; clearTimeout(this.pending.timer); const pending = this.pending; this.pending = null; pending.reject(error); }
-  fail(error, state = "fault") {
+  fail(error, state = "fault", { code, command, expectedCredit, wire } = {}) {
     if (state === "fault" && this.state === "fault") return;
+    const phase = this.state, pending = this.pending;
     clearInterval(this.timer); this.timer = null;
     this.cancelPending(error); this.transport?.clearNormalQueue?.("Hủy do lỗi kết nối");
-    this.setState(state, error.message); this.log("ERROR", state, error.message); emit(this, "fault", { message: error.message });
+    this.setState(state, error.message); this.log("ERROR", state, error.message);
+    emit(this, "fault", { message: error.message, phase, command: command ?? pending?.type,
+      sequence: pending?.q ?? this.q, code: code ?? (state === "disconnected" ? "BLE_DISCONNECTED" : "SPIKE_FAULT"), expectedCredit, wire });
     // Stop renewing the hub lease; firmware independently stops all participants.
   }
   async disconnect() {
