@@ -47,6 +47,9 @@ export class SpikeController extends EventTarget {
       hubstatus: (event) => {
         if (event.detail.batteryLow) this.log("ERROR", "battery", "Hub báo pin yếu.");
         if (!event.detail.running && ["handshaking", "ready", "sending", "running", "stopping"].includes(this.state)) this.fail(new Error("Chương trình Pybricks đã dừng. Bấm Chạy master / Nhận READY để chạy lại chương trình đã nạp."), "fault", { code: "PROGRAM_STOPPED" });
+        // BLE status notifications can still arrive when the browser delays timers.
+        // Use them to trigger the same checked PING, never as proof of a reply.
+        if (event.detail.running && this.masterInfo && Date.now() - this.lastPingAt >= this.timings.heartbeatMs) this.heartbeat();
       },
     };
     for (const [type, handler] of Object.entries(this.handlers)) transport.addEventListener(type, handler);
@@ -85,6 +88,7 @@ export class SpikeController extends EventTarget {
       if (transport.hubRunning === false) throw new Error("Master chưa chạy. Kiểm tra file đã nạp và slot đang chọn trên hub.");
       this.setState("handshaking", "Đang gửi HELLO và chờ READY; các nút test còn khóa.");
       this.lastReply = Date.now();
+      this.lastPingAt = this.lastReply;
       this.sessionEstablished = true;
       this.timer = setInterval(() => this.heartbeat(), this.timings.heartbeatMs);
       return await this.request("HELLO", { expected: this.expected, team: this.team, channel: this.channel }, this.timings.handshakeMs, "READY");
@@ -182,7 +186,8 @@ export class SpikeController extends EventTarget {
         ? Math.min(message.maxActionMs, SPIKE_MAX_ACTION_MS) : LEGACY_MAX_ACTION_MS;
       this.masterInfo = { inputLease: message.hostInputLease === 1, stdinFlow: message.stdinFlow === 1,
         speakerStop: message.speakerStop === 1, perHubMotor: message.perHubMotor === 1,
-        build: message.masterBuild || null, maxActionMs };
+        build: message.masterBuild || null, maxActionMs,
+        hostLeaseMs: Number.isInteger(message.hostLeaseMs) && message.hostLeaseMs >= 1800 && message.hostLeaseMs <= 3000 ? message.hostLeaseMs : null };
       if (this.transport.requiresInputLease && (!this.masterInfo.inputLease || !this.masterInfo.stdinFlow)) {
         this.fail(new Error(`Hub đang chạy master cũ, chưa có bản sửa watchdog. Ngắt web, nạp và chạy file master mới bằng Pybricks Code ở slot ${this.transport.hubStatus?.selectedSlot ?? "đang chọn"}, ngắt Pybricks Code rồi kết nối lại.`));
         return;
@@ -197,15 +202,21 @@ export class SpikeController extends EventTarget {
   }
   heartbeat() {
     if (!this.connected || !["handshaking", "ready", "sending", "running", "stopping"].includes(this.state)) return;
-    if (Date.now() - this.lastReply > this.timings.watchdogMs) { this.fail(new Error("Mất phản hồi não chính. Các não sẽ tự dừng khi hết tín hiệu."), "fault", { code: "HEARTBEAT_TIMEOUT" }); return; }
+    const now = Date.now();
+    const hostLeaseMs = this.masterInfo?.hostLeaseMs;
+    const watchdogMs = hostLeaseMs ? Math.max(this.timings.watchdogMs, hostLeaseMs + this.timings.heartbeatMs) : this.timings.watchdogMs;
+    if (now - this.lastReply > watchdogMs) { this.fail(new Error("Mất phản hồi não chính. Các não sẽ tự dừng khi hết tín hiệu."), "fault", { code: "HEARTBEAT_TIMEOUT" }); return; }
     if (this.heartbeatQueued) return;
     let q;
     try { q = this.nextSequence(); } catch { return; }
     this.heartbeatQueued = true;
+    this.lastPingAt = now;
     const transport = this.transport, session = this.session;
     this.heartbeats ??= new Set(); this.heartbeats.add(q);
     if (this.heartbeats.size > 16) this.heartbeats.delete(this.heartbeats.values().next().value);
-    transport.send({ v: 1, s: session, q, t: "PING" }).catch((error) => {
+    const ping = { v: 1, s: session, q, t: "PING" };
+    this.log("TX", "PING", JSON.stringify(ping), { sequenceId: q });
+    transport.send(ping).catch((error) => {
       if (transport.connected && this.transport === transport && this.session === session) this.fail(error);
     }).finally(() => { if (this.transport === transport && this.session === session) this.heartbeatQueued = false; });
   }

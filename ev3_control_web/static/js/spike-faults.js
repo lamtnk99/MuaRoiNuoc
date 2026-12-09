@@ -1,6 +1,6 @@
 const PROTOCOL_EVENTS = new Set([
   "BLE", "HUB_STATUS", "START_PROGRAM", "HELLO", "READY", "RUN", "ACK", "DONE", "STOP", "ERROR",
-  "GATT_WRITE", "STDIN_FLOW", "BAD_JSON", "STDOUT_OVERFLOW",
+  "GATT_WRITE", "STDIN_FLOW", "BAD_JSON", "STDOUT_OVERFLOW", "PING", "PONG",
 ]);
 
 const clip = (value, size) => String(value ?? "").slice(0, size);
@@ -14,8 +14,10 @@ export function bindSpikeFaultReports(controller, source, getCsrfToken) {
     // Simulators do not implement the physical transport diagnostics.
     if (!csrf || diagnostics.transportVersion === undefined || reportedSession === diagnostics.session) return;
     reportedSession = diagnostics.session;
-    const recent = (controller.logger?.entries ?? [])
-      .filter((entry) => PROTOCOL_EVENTS.has(entry.event)).slice(-12)
+    const entries = controller.logger?.entries ?? [];
+    const lastStatus = entries.findLast((entry) => entry.event === "HUB_STATUS");
+    const recent = entries
+      .filter((entry) => entry === lastStatus || (entry.event !== "HUB_STATUS" && PROTOCOL_EVENTS.has(entry.event))).slice(-12)
       .map((entry) => ({ at: clip(entry.timestamp, 32), event: entry.event, message: clip(entry.message, 420) }));
     const body = {
       source, phase: detail.phase, code: detail.code, message: clip(detail.message, 500),

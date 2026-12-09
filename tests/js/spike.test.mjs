@@ -266,6 +266,32 @@ test("SPIKE stdout parser handles split UTF-8, combined lines, and debug output"
   assert.equal(messages.length, 2); assert.equal(messages[0].message, "Não phụ"); assert.equal(logs[0].message, "debug");
 });
 
+test("SPIKE schedules a PING on hub status and honors the advertised bounded heartbeat window", async (t) => {
+  const ctl = new SpikeController(logger);
+  const hub = new SpikeSimulator({ prepareMs: 10 });
+  const reply = hub.reply.bind(hub), send = hub.send.bind(hub);
+  const pings = [];
+  hub.reply = (message, type, fields) => reply(message, type, type === "READY" ? { ...fields, hostLeaseMs: 3000 } : fields);
+  hub.send = (message) => { if (message.t === "PING") pings.push(message); return send(message); };
+  try {
+    await connectReady(ctl, hub);
+    clearInterval(ctl.timer); ctl.timer = null;
+    let now = ctl.lastReply + 2400;
+    t.mock.method(Date, "now", () => now);
+    hub.dispatchEvent(new CustomEvent("hubstatus", { detail: { running: true } }));
+    assert.equal(ctl.state, "ready");
+    assert.equal(pings.length, 1);
+    assert.equal(ctl.lastReply, now);
+    hub.dispatchEvent(new CustomEvent("hubstatus", { detail: { running: true } }));
+    assert.equal(pings.length, 1);
+    await Promise.resolve();
+    now += 3401;
+    hub.dispatchEvent(new CustomEvent("hubstatus", { detail: { running: true } }));
+    assert.equal(ctl.state, "fault");
+    assert.equal(pings.length, 1);
+  } finally { await ctl.disconnect(); }
+});
+
 test("SPIKE reports the malformed wire frame and active command once before a disconnect", async (t) => {
   const logger = new DebugLogger(), ctl = new SpikeController(logger), transport = new SpikeTransport();
   transport.connect = async () => { transport.connected = true; transport.hubRunning = true; transport.firmware = "4.0.1"; };
@@ -278,6 +304,8 @@ test("SPIKE reports the malformed wire frame and active command once before a di
   bindSpikeFaultReports(ctl, "performance", () => "test-csrf");
   await ctl.connect(transport, { expected: [1] });
   const attempt = assert.rejects(ctl.prepareMaster(), /JSON/);
+  logger.add({ direction: "TX", event: "PING", message: "PING trace" });
+  for (let i = 0; i < 15; i++) logger.add({ event: "HUB_STATUS", message: `status ${i}` });
   const raw = '@HR {"t":"STATUS"';
   transport.receive(new DataView(Uint8Array.of(1, ...new TextEncoder().encode(raw + "\n")).buffer));
   await attempt;
@@ -286,6 +314,8 @@ test("SPIKE reports the malformed wire frame and active command once before a di
   assert.equal(requests.length, 1);
   assert.equal(requests[0].url, "/api/admin/robot-faults");
   assert.equal(requests[0].options.headers["X-CSRF-Token"], "test-csrf");
+  assert.equal(requests[0].body.recent.filter((entry) => entry.event === "HUB_STATUS").length, 1);
+  assert.ok(requests[0].body.recent.some((entry) => entry.event === "PING"));
   const { phase, code, command, wire, firmware, expected } = requests[0].body;
   assert.deepEqual({ phase, code, command, wire, firmware, expected }, {
     phase: "handshaking", code: "BAD_JSON", command: "HELLO", wire: raw, firmware: "4.0.1", expected: [1],
