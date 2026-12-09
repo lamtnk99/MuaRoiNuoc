@@ -5,9 +5,9 @@ import { SequenceCounter } from "./protocol.js";
 import { waitForPerformanceCompletion } from "./performance.js";
 import { SimulatorTransport } from "./simulator.js";
 import { SerialSelectionMode, SerialTransport } from "./transport.js";
-import { SpikeController } from "./spike-controller.js?v=spike-23";
-import { SpikeTransport } from "./spike-transport.js?v=spike-23";
-import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-23";
+import { SpikeController } from "./spike-controller.js?v=spike-24";
+import { SpikeTransport } from "./spike-transport.js?v=spike-24";
+import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-24";
 import { SpikeSimulator } from "./spike-simulator.js?v=spike-13";
 import { defaultRobots, targetsForGame } from "./robot-config.js?v=robot-1";
 
@@ -25,6 +25,7 @@ const state = {
   simulator: null,
   spikeDevice: null,
   spikeConnecting: false,
+  spikeMasterInfo: null,
   currentGameId: null,
   lastResults: new Map(),
   audio: null,
@@ -239,7 +240,10 @@ function createToolbar() {
   q(".connect", toolbar).addEventListener("click", () => connectSerial(SerialSelectionMode.BLUETOOTH));
   q(".connect-com", toolbar).addEventListener("click", () => connectSerial(SerialSelectionMode.MANUAL));
   q(".disconnect", toolbar).addEventListener("click", async () => {
-    if (state.platform === "spike") state.spikeDevice = null;
+    if (state.platform === "spike") {
+      state.spikeDevice = null;
+      state.spikeMasterInfo = null;
+    }
     await state.controller?.disconnect();
     state.simulator = null;
     renderOperator();
@@ -260,7 +264,7 @@ function createToolbar() {
 
 function controllerPresentation() {
   if (!state.controller) return ["Chưa kết nối", "Kết nối robot để chuẩn bị buổi diễn", "disconnected"];
-  if (state.performanceRunning && state.preparingAudio) return ["Đang chuẩn bị", "Đang chuẩn bị audio trước khi gửi lệnh", "sending"];
+  if (state.performanceRunning && state.preparingAudio) return ["Đang chuẩn bị", "Kiểm tra robot và chuẩn bị nhạc", "sending"];
   if (state.controller.state === "autonomous") {
     const title = state.controller.connected ? "Hai hub đang tự chạy" : "Đã giao bài cho hai hub";
     return [title, state.controller.stateMessage, state.performanceRunning ? "running" : "disconnected"];
@@ -330,7 +334,7 @@ function gameStatus(game) {
   const controller = state.controller;
   const isCurrent = state.currentGameId === game.id;
   if (isCurrent && controller) {
-    if (state.performanceRunning && state.preparingAudio) return ["Đang chuẩn bị audio", "sending"];
+    if (state.performanceRunning && state.preparingAudio) return ["Đang chuẩn bị", "sending"];
     if (controller.state === "autonomous" && state.performanceRunning) return [controller.stateMessage, "running"];
     if (state.performanceRunning && state.robotDone && !state.audioDone) return ["Robot đã xong · Audio đang phát", "running"];
     if (state.performanceRunning && state.audioDone && !state.robotDone) return ["Audio đã hết · Robot đang chạy", "running"];
@@ -368,40 +372,42 @@ function renderActOperator() {
   let [label, variant] = gameStatus(game);
   let participantsReady = true;
   let autonomousAvailable = false;
-  if (state.platform === "spike" && state.controller.actionEnabled && !state.performanceRunning) {
+  if (state.platform === "spike") {
     try {
       const targets = targetsForGame(state.config.robots, game.id);
-      const missing = targets.filter((id) => !state.controller.nodes.some((node) => node.id === id && node.online));
-      if (missing.length) { participantsReady = false; label = `Chờ não: ${missing.join(", ")}`; variant = "fault"; }
-      autonomousAvailable = participantsReady && targets.length === 2 && targets.includes(0) && targets.includes(1) &&
-        state.controller.masterInfo?.autonomousOps?.includes(game.opcode);
+      if (state.controller.actionEnabled && !state.performanceRunning) {
+        const missing = targets.filter(id => !state.controller.nodes.some(node => node.id === id && node.online));
+        if (missing.length) { participantsReady = false; label = `Chờ não: ${missing.join(", ")}`; variant = "fault"; }
+      }
+      autonomousAvailable = targets.length === 2 && targets.includes(0) && targets.includes(1) &&
+        state.spikeMasterInfo?.autonomousOps?.includes(game.opcode);
     } catch (error) { participantsReady = false; label = error.message; variant = "fault"; }
   }
   const disabled = !state.controller.actionEnabled || state.performanceRunning || !participantsReady;
+  const autonomousBusy = state.performanceRunning || state.spikeConnecting ||
+    ["connecting", "starting", "handshaking", "stopping"].includes(state.controller.state);
   const running = state.currentGameId === game.id && state.performanceRunning;
   const oldWarning = q(".act-audio-warning", panel)?.textContent || "";
   panel.innerHTML = `
     ${state.platform === "spike" ? `<div class="act-targets">Não tham gia: ${escapeHtml((state.config.robots.spike.targets[game.id] || []).join(", "))}</div>` : ""}
     <div class="act-status ${variant}"><i></i><span>${escapeHtml(label)}</span></div>
     <button class="act-run ${running ? "running" : ""}" type="button" ${disabled ? "disabled" : ""}>${escapeHtml(game.runLabel)}</button>
-    ${autonomousAvailable ? '<button class="op-btn act-run-autonomous" type="button" aria-describedby="spike-autonomous-hint">Chạy tự chủ</button>' : ""}
-    ${autonomousAvailable ? `<div id="spike-autonomous-hint" class="audio-warning">${state.controller.masterInfo.passiveAutonomous
-      ? "Dừng từ web hoặc nhấn trái + phải trên Hub 1."
-      : "Nhấn trái + phải trên Hub 1 để dừng robot."}</div>` : ""}
+    ${autonomousAvailable ? `<button class="op-btn act-run-autonomous" type="button" aria-describedby="spike-autonomous-hint" ${autonomousBusy ? "disabled" : ""}>Chạy tự chủ</button>` : ""}
+    ${autonomousAvailable ? `<div id="spike-autonomous-hint" class="audio-warning">${autonomousHint()}</div>` : ""}
     <div class="audio-warning act-audio-warning">${escapeHtml(oldWarning)}</div>`;
   q(".act-run", panel).addEventListener("click", () => runGame(game, panel));
   q(".act-run-autonomous", panel)?.addEventListener("click", () => runGame(game, panel, true));
 }
 
+function autonomousHint() {
+  if (!state.controller.actionEnabled && !state.performanceRunning) return "Web sẽ kiểm tra kết nối và nhận READY trước khi chạy.";
+  return state.spikeMasterInfo?.passiveAutonomous
+    ? "Dừng từ web hoặc nhấn trái + phải trên Hub 1."
+    : "Nhấn trái + phải trên Hub 1 để dừng robot.";
+}
+
 async function runGame(game, panel, autonomous = false) {
-  if (!state.controller?.actionEnabled || state.performanceRunning) return;
-  if (state.platform === "spike") {
-    try {
-      const targets = targetsForGame(state.config.robots, game.id);
-      const missing = targets.filter((id) => !state.controller.nodes.some((node) => node.id === id && node.online));
-      if (missing.length) throw new Error(`Não chưa trực tuyến: ${missing.join(", ")}`);
-    } catch (error) { showToast(error.message, "error"); return; }
-  }
+  if (state.performanceRunning || state.spikeConnecting || (!autonomous && !state.controller?.actionEnabled)) return;
   state.currentGameId = game.id;
   state.lastResults.delete(game.id);
   state.performanceRunning = true;
@@ -415,24 +421,31 @@ async function runGame(game, panel, autonomous = false) {
   };
   setWarning(game.audio ? "Đang chuẩn bị audio…" : "Tích trò này chưa được gắn audio.");
   renderOperator();
-  const prepared = await state.audio.prepare(game);
-  setWarning(prepared.warning);
-  state.preparingAudio = false;
-  if (state.stopRequested) {
-    state.lastResults.set(game.id, { status: "stopped" });
-    state.performanceRunning = false;
-    state.robotDone = false;
-    state.audioDone = false;
-    state.stopRequested = false;
-    renderOperator();
-    return;
-  }
-  const audioCompletion = state.audio.arm(game.id, prepared.ready);
-  renderOperator();
+  let launchAttempted = false;
   try {
+    // Prepare audio and open the Bluetooth picker within the operator's click.
+    const sound = state.audio.prepare(game);
+    const ready = autonomous ? state.controller.prepareAutonomousLaunch(connectSpikeLink) : null;
+    const [prepared] = await Promise.all([sound, ready]);
+    if (autonomous && !state.stopRequested && !state.controller.actionEnabled) {
+      await state.controller.prepareAutonomousLaunch(connectSpikeLink);
+    }
+    setWarning(prepared.warning);
+    state.preparingAudio = false;
+    if (state.stopRequested) {
+      state.lastResults.set(game.id, { status: "stopped" });
+      return;
+    }
+    const targets = state.platform === "spike" ? targetsForGame(state.config.robots, game.id) : null;
+    const audioCompletion = state.audio.arm(game.id, prepared.ready);
+    renderOperator();
+    const robot = state.controller.sendAction({
+      opcode: game.opcode, label: game.name, timeoutMs: game.timeoutMs,
+      ...(targets ? { targets, autonomous } : {}),
+    });
+    launchAttempted = true;
     const performance = await waitForPerformanceCompletion(
-      state.controller.sendAction({ opcode: game.opcode, label: game.name, timeoutMs: game.timeoutMs,
-        ...(state.platform === "spike" ? { targets: targetsForGame(state.config.robots, game.id), autonomous } : {}) }),
+      robot,
       audioCompletion,
       (result) => {
         state.robotDone = !result?.handedOff;
@@ -461,7 +474,7 @@ async function runGame(game, panel, autonomous = false) {
     if (state.stopRequested || error.message.includes("STOP_ALL")) {
       state.lastResults.set(game.id, { status: "stopped" });
     } else {
-      const message = autonomous ? `${error.message} Kiểm tra robot tại chỗ trước khi bấm chạy lại.` : error.message;
+      const message = autonomous && launchAttempted ? `${error.message} Kiểm tra robot tại chỗ trước khi bấm chạy lại.` : error.message;
       state.lastResults.set(game.id, { status: "fault", message });
       showToast(message, "error", 6000);
     }
@@ -472,6 +485,20 @@ async function runGame(game, panel, autonomous = false) {
     state.audioDone = false;
     state.stopRequested = false;
     renderOperator();
+  }
+}
+
+async function connectSpikeLink() {
+  const device = state.spikeDevice;
+  const transport = new SpikeTransport({ selectedDevice: device });
+  try {
+    state.simulator = null;
+    if (state.controller.transport) await state.controller.disconnect();
+    await state.controller.connect(transport, state.config.robots.spike);
+    state.spikeDevice = transport.selectedDevice;
+  } catch (error) {
+    state.spikeDevice = null;
+    throw error;
   }
 }
 
@@ -487,15 +514,10 @@ async function connectSerial(selectionMode = SerialSelectionMode.BLUETOOTH) {
     const device = state.spikeDevice;
     renderOperator();
     try {
-      state.simulator = null;
-      if (state.controller.transport) await state.controller.disconnect();
-      const transport = new SpikeTransport({ selectedDevice: device });
-      await state.controller.connect(transport, state.config.robots.spike);
-      state.spikeDevice = transport.selectedDevice;
+      await connectSpikeLink();
       if (device) await prepareSpike();
       else showToast("Đã kết nối Bluetooth. Bấm Chạy master / Nhận READY.");
     } catch (error) {
-      state.spikeDevice = null;
       showToast(error.message, "error", 6000);
     } finally {
       state.spikeConnecting = false;
@@ -579,6 +601,7 @@ function bindController() {
   state.controller = state.platform === "spike" ? new SpikeController(state.logger) : new Ev3Controller(state.config, state.logger, sequenceCounter());
   if (state.platform === "spike") bindSpikeFaultReports(state.controller, "performance", () => state.session?.csrfToken);
   state.controller.addEventListener("state", () => {
+    if (state.platform === "spike" && state.controller.actionEnabled) state.spikeMasterInfo = state.controller.masterInfo;
     if ([ControllerState.FAULT, ControllerState.DISCONNECTED].includes(state.controller.state)) state.audio.stop(0.05, "fault");
     renderOperator();
   });

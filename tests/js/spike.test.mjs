@@ -79,6 +79,9 @@ test("SPIKE pauses PING during passive autonomy and can run the next scene witho
       assert.equal(Boolean(result.stopped), stopped);
       assert.equal(ctl.state, "ready");
       assert.equal(ctl.transport, hub);
+      await sleep(140);
+      assert.equal(ctl.state, "ready");
+      assert.deepEqual(sent.map(message => message.t), ["RUN_LOCAL"]);
     }
   } finally { await ctl.disconnect(); }
 });
@@ -116,6 +119,32 @@ test("SPIKE recovers a missing autonomous DONE from both hubs on the same launch
     assert.equal((await scene).handedOff, undefined);
     assert.equal(ctl.state, "ready");
     assert.equal(ctl.transport, hub);
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE rechecks READY after idle link loss before an explicitly chosen autonomous scene", async () => {
+  const ctl = controller(), { hub, sent } = passiveAutonomousHub();
+  const reconnect = async () => {
+    await ctl.disconnect();
+    await ctl.connect(hub, { expected: [1] });
+  };
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    hub.simulateDisconnect();
+    sent.length = 0;
+    await ctl.prepareAutonomousLaunch(reconnect);
+    assert.deepEqual(sent.map(message => message.t), ["HELLO"]);
+    assert.equal(ctl.state, "ready");
+    const scene = ctl.sendAction({ opcode: 2, targets: [0, 1], autonomous: true });
+    await sleep(20);
+    const launch = sent.find(message => message.t === "RUN_LOCAL");
+    hub.reply(launch, "DONE");
+    await scene;
+    assert.deepEqual(sent.map(message => message.t), ["HELLO", "RUN_LOCAL"]);
+    const supervised = ctl.sendAction(action);
+    await supervised;
+    await sleep(30);
+    assert.ok(sent.some(message => message.t === "PING"), "ordinary RUN restores heartbeat");
   } finally { await ctl.disconnect(); }
 });
 

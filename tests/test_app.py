@@ -39,7 +39,7 @@ def test_health_and_default_protocol_schema() -> None:
     client = TestClient(app)
     assert client.get("/api/health").json() == {
         "status": "ok",
-        "appVersion": "2.5.14",
+        "appVersion": "2.5.15",
         "protocolVersion": "1",
     }
     payload = client.get("/api/default-config").json()
@@ -121,7 +121,7 @@ def test_spike_page_has_operator_tools_and_all_assets(authenticated_client: tupl
     assert 'id="test-motor"' in response.text and 'id="stop"' in response.text
     assert 'id="prepare-master" disabled' in response.text
     assert 'id="master-version"' in response.text
-    assert '/static/js/spike-main.js?v=spike-23' in response.text
+    assert '/static/js/spike-main.js?v=spike-24' in response.text
     assert "SCENES" in response.text
     assert 'id="tab-spike"' in response.text and 'id="tab-ev3"' in response.text
     assert 'id="game-targets"' in response.text
