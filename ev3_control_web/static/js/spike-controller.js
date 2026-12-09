@@ -20,6 +20,7 @@ export class SpikeController extends EventTarget {
   }
   get connected() { return Boolean(this.transport?.connected); }
   get actionEnabled() { return this.state === "ready"; }
+  get autonomousActive() { return this.pending?.type === "RUN_LOCAL" && this.pending.ack; }
   get stopEnabled() { return this.connected && this.sessionEstablished && this.transport.hubRunning !== false; }
   get prepareEnabled() { return this.connected && ["connected", "fault"].includes(this.state); }
   setState(state, message) { this.state = state; this.stateMessage = message; emit(this, "state", { state, message }); }
@@ -35,18 +36,33 @@ export class SpikeController extends EventTarget {
       connect: (event) => this.log("STATE", "BLE", JSON.stringify(event.detail)),
       message: (event) => this.receive(event.detail),
       disconnect: (event) => {
+        if (this.autonomousActive) {
+          this.detachAfterHandoff(this.pending, event.detail.reason);
+          return;
+        }
         this.nodes = this.nodes.map((node) => ({ ...node, online: false }));
         this.fail(new Error(event.detail.reason), "disconnected");
         emit(this, "nodes", { nodes: this.nodes }); emit(this, "disconnect", event.detail);
       },
-      error: (event) => this.fail(event.detail.error, "fault", event.detail),
+      error: (event) => {
+        if (this.autonomousActive) {
+          const { error, code } = event.detail;
+          if (code === "BAD_JSON" || code === "STDOUT_OVERFLOW") {
+            this.log("ERROR", code, error.message);
+          } else {
+            this.detachAfterHandoff(this.pending, error.message);
+          }
+          return;
+        }
+        this.fail(event.detail.error, "fault", event.detail);
+      },
       inputcredit: (event) => {
         if (event.detail.session === this.session && ["handshaking", "ready", "sending", "running", "stopping"].includes(this.state)) this.lastReply = Date.now();
       },
       log: (event) => this.log(event.detail.direction || "RX", event.detail.event || "print", event.detail.message),
       hubstatus: (event) => {
         if (event.detail.batteryLow) this.log("ERROR", "battery", "Hub báo pin yếu.");
-        if (!event.detail.running && ["handshaking", "ready", "sending", "running", "stopping"].includes(this.state)) this.fail(new Error("Chương trình Pybricks đã dừng. Bấm Chạy master / Nhận READY để chạy lại chương trình đã nạp."), "fault", { code: "PROGRAM_STOPPED" });
+        if (!event.detail.running && ["handshaking", "ready", "sending", "running", "stopping", "autonomous"].includes(this.state)) this.fail(new Error("Chương trình Pybricks đã dừng. Bấm Chạy master / Nhận READY để chạy lại chương trình đã nạp."), "fault", { code: "PROGRAM_STOPPED" });
         // BLE status notifications can still arrive when the browser delays timers.
         // Use them to trigger the same checked PING, never as proof of a reply.
         if (event.detail.running && this.masterInfo && Date.now() - this.lastPingAt >= this.heartbeatMs) this.heartbeat();
@@ -115,7 +131,8 @@ export class SpikeController extends EventTarget {
     const transport = this.transport;
     const starting = type === "RUN" || type === "RUN_LOCAL";
     return new Promise((resolve, reject) => {
-      this.pending = { q, type, response, resolve, reject, started: performance.now(), ack: false, timeoutMs: type === "RUN" ? fields.ms : timeoutMs,
+      this.pending = { q, type, response, resolve, reject, started: performance.now(), ack: false,
+        passive: fields.passive === 1, timeoutMs: starting ? fields.ms : timeoutMs,
         timer: setTimeout(() => this.fail(new Error(`Quá hạn ${starting ? "gửi/ACK chuẩn bị" : response} cho ${type}.`)), starting ? this.timings.sendMs + this.timings.prepareMs : timeoutMs) };
       this.log("TX", type, JSON.stringify(message), { sequenceId: q });
       transport.send(message, { priority }).then(() => {
@@ -160,7 +177,8 @@ export class SpikeController extends EventTarget {
     const fields = { op: opcode, targets, port, speed, angle, ms: timeoutMs, ...(motors !== null ? { motors } : {}) };
     if (autonomous) {
       clearInterval(this.timer); this.timer = null;
-      return this.request("RUN_LOCAL", fields, this.timings.prepareMs, "ACK");
+      const mode = this.masterInfo.passiveAutonomous ? { passive: 1 } : {};
+      return this.request("RUN_LOCAL", { ...fields, ...mode }, this.timings.prepareMs, "ACK");
     }
     return this.request("RUN", fields, this.timings.prepareMs + timeoutMs);
   }
@@ -190,11 +208,25 @@ export class SpikeController extends EventTarget {
     const pending = this.pending;
     if (!pending || pending.q !== message.q) return;
     if (pending.type === "RUN_LOCAL" && message.t === "ACK") {
+      if (pending.ack) return;
       if (message.autonomous !== 1) {
         this.fail(new Error("Hub chưa xác nhận chế độ tự chủ. Kiểm tra robot tại chỗ."));
         return;
       }
-      this.detachAfterHandoff(pending);
+      if (pending.passive && message.passive === 1) {
+        pending.ack = true;
+        pending.response = "DONE";
+        clearTimeout(pending.timer);
+        pending.timer = setTimeout(() => {
+          this.pending = null;
+          this.setState("connected", "Chưa nhận xác nhận kết thúc. Kiểm tra robot rồi bấm Nhận READY.");
+          pending.resolve({ sequenceId: pending.q, handedOff: true });
+        }, pending.timeoutMs + 4000);
+        this.setState("autonomous", "Hai hub tự chạy. Có thể dừng robot từ web hoặc bằng trái + phải trên Hub 1.");
+        emit(this, "ack", { type: "action", sequenceId: message.q });
+      } else {
+        this.detachAfterHandoff(pending);
+      }
       return;
     }
     if (message.t === "ACK" && pending.type === "RUN" && !pending.ack) {
@@ -213,6 +245,7 @@ export class SpikeController extends EventTarget {
         build: message.masterBuild || null, maxActionMs,
         hostLeaseMs: Number.isInteger(message.hostLeaseMs) && message.hostLeaseMs >= 1800 && message.hostLeaseMs <= 3000 ? message.hostLeaseMs : null,
         heartbeatMs: message.pongCredit === 1 && message.heartbeatMs === 800 && message.hostLeaseMs === 3000 ? 800 : null,
+        passiveAutonomous: message.passiveAutonomous === 1,
         autonomousOps: Array.isArray(message.autonomousOps) ? message.autonomousOps.filter(op => Number.isInteger(op) && op >= 1 && op <= 89) : [] };
       if (this.transport.requiresInputLease && (!this.masterInfo.inputLease || !this.masterInfo.stdinFlow)) {
         this.fail(new Error(`Hub đang chạy master cũ, chưa có bản sửa watchdog. Ngắt web, nạp và chạy file master mới bằng Pybricks Code ở slot ${this.transport.hubStatus?.selectedSlot ?? "đang chọn"}, ngắt Pybricks Code rồi kết nối lại.`));
@@ -221,10 +254,13 @@ export class SpikeController extends EventTarget {
     }
     if (pending.type === "RUN" && !pending.ack) { this.fail(new Error("Hub gửi DONE trước ACK")); return; }
     clearTimeout(pending.timer); this.pending = null; this.lastReply = Date.now();
-    this.setState("ready", pending.type === "HELLO" ? "Chương trình và các não yêu cầu đã sẵn sàng." : "Các não đã hoàn thành.");
+    const stopped = message.stopped === true;
+    const status = pending.type === "HELLO" ? "Chương trình và các não yêu cầu đã sẵn sàng."
+      : stopped ? "Các não đã xác nhận dừng." : "Các não đã hoàn thành.";
+    this.setState("ready", status);
     if (pending.type === "HELLO") { clearInterval(this.timer); this.timer = null; }
     if (!this.timer) this.timer = setInterval(() => this.heartbeat(), this.heartbeatMs);
-    pending.resolve({ sequenceId: pending.q, latencyMs: performance.now() - pending.started });
+    pending.resolve({ sequenceId: pending.q, latencyMs: performance.now() - pending.started, ...(stopped ? { stopped } : {}) });
     emit(this, "done", { type: pending.type, sequenceId: pending.q });
   }
   heartbeat() {
@@ -246,7 +282,7 @@ export class SpikeController extends EventTarget {
       if (transport.connected && this.transport === transport && this.session === session) this.fail(error);
     }).finally(() => { if (this.transport === transport && this.session === session) this.heartbeatQueued = false; });
   }
-  detachAfterHandoff(pending) {
+  detachAfterHandoff(pending, reason) {
     clearTimeout(pending.timer);
     this.pending = null;
     const transport = this.transport;
@@ -255,8 +291,9 @@ export class SpikeController extends EventTarget {
     this.nodes = [];
     this.sessionEstablished = false;
     this.heartbeatQueued = false;
-    this.setState("autonomous", "Hai hub tự chạy. Để dừng robot, nhấn đồng thời trái và phải trên Hub 1.");
-    emit(this, "ack", { type: "action", sequenceId: pending.q });
+    if (reason) this.log("STATE", "AUTONOMOUS_LINK_LOST", reason);
+    this.setState("autonomous", "Hai hub tự chạy. Khi cần dừng robot, nhấn đồng thời trái và phải trên Hub 1.");
+    if (!pending.ack) emit(this, "ack", { type: "action", sequenceId: pending.q });
     // ACK proves the hub processed the complete command, including if the
     // native write promise has not settled yet. Do not send or retry anything.
     Promise.resolve(transport.disconnect()).catch(error => this.log("ERROR", "BLE_CLOSE", error.message));
@@ -274,6 +311,10 @@ export class SpikeController extends EventTarget {
     // Stop renewing the hub lease; firmware independently stops all participants.
   }
   async disconnect() {
+    if (this.autonomousActive) {
+      this.detachAfterHandoff(this.pending, "Người vận hành ngắt Bluetooth.");
+      return;
+    }
     clearInterval(this.timer); this.timer = null;
     this.cancelPending(new Error("Đã ngắt kết nối"));
     const transport = this.transport;

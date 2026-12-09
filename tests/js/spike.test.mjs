@@ -48,6 +48,77 @@ test("SPIKE does not launch an autonomous scene on a master without support", as
   } finally { await ctl.disconnect(); }
 });
 
+function passiveAutonomousHub() {
+  const hub = simulator(), sent = [];
+  const send = hub.send.bind(hub), reply = hub.reply.bind(hub);
+  hub.reply = (message, type, fields) => reply(message, type, type === "READY"
+    ? { ...fields, autonomousOps: [2], passiveAutonomous: 1 } : fields);
+  hub.send = (message) => {
+    sent.push(message);
+    if (message.t !== "RUN_LOCAL") return send(message);
+    hub.later(() => hub.reply(message, "ACK", { autonomous: 1, passive: 1 }), 5);
+    return Promise.resolve();
+  };
+  return { hub, sent };
+}
+
+test("SPIKE pauses PING during passive autonomy and can run the next scene without pairing", async () => {
+  const ctl = controller(), { hub, sent } = passiveAutonomousHub();
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    for (const stopped of [false, true]) {
+      sent.length = 0;
+      const scene = ctl.sendAction({ opcode: 2, targets: [0, 1], timeoutMs: 1000, autonomous: true });
+      await sleep(140); // Longer than the simulated watchdog window.
+      assert.equal(ctl.state, "autonomous");
+      assert.ok(ctl.stopEnabled);
+      assert.deepEqual(sent.map(message => message.t), ["RUN_LOCAL"]);
+      assert.equal(sent[0].passive, 1);
+      hub.reply(sent[0], "DONE", { stopped });
+      const result = await scene;
+      assert.equal(Boolean(result.stopped), stopped);
+      assert.equal(ctl.state, "ready");
+      assert.equal(ctl.transport, hub);
+    }
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE can send STOP while receiving passive autonomy status", async () => {
+  const ctl = controller(), { hub, sent } = passiveAutonomousHub();
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    sent.length = 0;
+    const scene = assert.rejects(ctl.sendAction({ opcode: 2, targets: [0, 1], autonomous: true }), /STOP_ALL/);
+    await sleep(20);
+    assert.equal(ctl.state, "autonomous");
+    await ctl.emergencyStop();
+    await scene;
+    assert.deepEqual(sent.map(message => message.t), ["RUN_LOCAL", "STOP"]);
+    assert.equal(ctl.state, "ready");
+  } finally { await ctl.disconnect(); }
+});
+
+test("SPIKE treats a dropped link after autonomous ACK as a handoff, without stopping audio via a fault", async () => {
+  const ctl = controller(), { hub, sent } = passiveAutonomousHub();
+  const faults = [], acks = [];
+  ctl.addEventListener("ack", e => acks.push(e.detail));
+  ctl.addEventListener("fault", e => faults.push(e.detail));
+  try {
+    await connectReady(ctl, hub, { expected: [1] });
+    sent.length = 0;
+    const scene = ctl.sendAction({ opcode: 2, targets: [0, 1], autonomous: true });
+    await sleep(20);
+    assert.equal(ctl.state, "autonomous");
+    hub.simulateDisconnect();
+    assert.equal((await scene).handedOff, true);
+    assert.equal(ctl.state, "autonomous");
+    assert.equal(ctl.stopEnabled, false);
+    assert.deepEqual(sent.map(message => message.t), ["RUN_LOCAL"]);
+    assert.equal(faults.length, 0);
+    assert.equal(acks.length, 1);
+  } finally { await ctl.disconnect(); }
+});
+
 test("SPIKE never retries an autonomous launch with no valid ACK", async () => {
   const ctl = controller(), hub = simulator(), sent = [];
   const send = hub.send.bind(hub), reply = hub.reply.bind(hub);

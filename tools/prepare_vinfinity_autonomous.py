@@ -9,7 +9,11 @@ def prepare_master(source):
     changes = [
         ("# Vinfinity B4 WEB + on-hub controls. Deploy this revision on both hubs.",
          "# Vinfinity B4 master with autonomous scene launch. Load on Hub 1 only."),
-        ('"vinfinity-b4-web-wireless-1"', '"vinfinity-b4-web-autonomous-1"'),
+        ('"vinfinity-b4-web-wireless-1"', '"vinfinity-b4-web-autonomous-2"'),
+        ('''    def host_input(self, now, partial):''', '''    def autonomous_running(self):
+        return self.phase == GO and self.active is not None and self.active.get("autonomous", False)
+
+    def host_input(self, now, partial):'''),
         ('''        if kind == "HELLO":
             expected = message.get("expected", [])''', '''        if self.active and self.active.get("autonomous"):
             if kind == "HELLO":
@@ -37,42 +41,55 @@ def prepare_master(source):
         ('''        if plans:
             self.active["motorPlans"] = plans''', '''        if kind == "RUN_LOCAL":
             self.active["autonomous"] = True
+            self.active["passive"] = message.get("passive") == 1
         if plans:
             self.active["motorPlans"] = plans'''),
         ('''                if not self.manual_active:
                     self.emit("ACK")''', '''                if self.active.get("autonomous"):
-                    self.emit("ACK", autonomous=1)
+                    passive = self.active["passive"]
+                    self.emit("ACK", autonomous=1, passive=1 if passive else 0)
                     self.last_host = None
-                    self.web_connected = False
+                    self.web_connected = passive
                 elif not self.manual_active:
                     self.emit("ACK")'''),
-        ('''                if not self.manual_active:
-                    self.emit("DONE")
-                self.phase, self.active, self.manual_active''', '''                if not self.manual_active and not self.active.get("autonomous"):
-                    self.emit("DONE")
-                self.phase, self.active, self.manual_active'''),
+        ('''                if self.confirm_stop and not self.manual_active:
+                    self.emit("DONE")''', '''                if self.confirm_stop and not self.manual_active:
+                    self.emit("DONE", stopped=True)'''),
         ('''        for identity in range(1, 9):
             coordinator.observe(identity,''', '''        pressed = set(hub.buttons.pressed())
         if (coordinator.phase in (PREPARE, GO) and coordinator.active and
                 coordinator.active.get("autonomous") and Button.LEFT in pressed and Button.RIGHT in pressed):
-            coordinator.error("Đã dừng cảnh tự chủ tại Hub 1.", now)
+            if coordinator.autonomous_running():
+                coordinator.halt(now, confirm=True)
+            else:
+                coordinator.error("Đã dừng cảnh tự chủ tại Hub 1 trước khi chạy.", now)
         for identity in range(1, 9):
             coordinator.observe(identity,'''),
         ('''        pressed = set(hub.buttons.pressed())
         just_pressed = pressed - prev_buttons''',
          '''        just_pressed = pressed - prev_buttons'''),
         ('''                        coordinator.error("Invalid command JSON", now)''',
-         '''                        if coordinator.web_connected:
+         '''                        if coordinator.web_connected and not coordinator.autonomous_running():
                             coordinator.error("Invalid command JSON", now)'''),
         ('''                    coordinator.error("Command line too long", now)''',
-         '''                    if coordinator.web_connected:
+         '''                    if coordinator.web_connected and not coordinator.autonomous_running():
                         coordinator.error("Command line too long", now)'''),
         ('''                    message["heartbeatMs"] = 800''', '''                    message["heartbeatMs"] = 800
+                    message["passiveAutonomous"] = 1
                     message["autonomousOps"] = sorted(WEB_SCENES)'''),
+        ('''        ready_output = any(message["t"] == "READY" for message in coordinator.outputs)''',
+         '''        autonomous_running = coordinator.autonomous_running()
+        ready_output = any(message["t"] == "READY" for message in coordinator.outputs)'''),
+        ('''elif attached and coordinator.web_connected and now - last_status >= 2000:''',
+         '''elif attached and coordinator.web_connected and not autonomous_running and now - last_status >= 2000:'''),
+        ('''            if not combined and (consumed or (coordinator.web_connected and input_count and now - last_credit >= 800)):''',
+         '''            kickoff = any(message["t"] == "ACK" and message.get("autonomous") == 1 for message in outputs)
+            if not combined and (not autonomous_running or kickoff) and (
+                    consumed or (coordinator.web_connected and input_count and now - last_credit >= 800)):'''),
         ('''            if driver.debug_line:
-                host_output.debug, driver.debug_line = driver.debug_line, None''', '''            if driver.debug_line and coordinator.web_connected:
+                host_output.debug, driver.debug_line = driver.debug_line, None''', '''            if driver.debug_line and coordinator.web_connected and not autonomous_running:
                 host_output.debug, driver.debug_line = driver.debug_line, None
-            if not coordinator.web_connected:
+            if not coordinator.web_connected or autonomous_running:
                 host_output.status = None
                 host_output.debug = None
                 driver.debug_line = None'''),

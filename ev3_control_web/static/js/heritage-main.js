@@ -5,9 +5,9 @@ import { SequenceCounter } from "./protocol.js";
 import { waitForPerformanceCompletion } from "./performance.js";
 import { SimulatorTransport } from "./simulator.js";
 import { SerialSelectionMode, SerialTransport } from "./transport.js";
-import { SpikeController } from "./spike-controller.js?v=spike-21";
-import { SpikeTransport } from "./spike-transport.js?v=spike-21";
-import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-21";
+import { SpikeController } from "./spike-controller.js?v=spike-22";
+import { SpikeTransport } from "./spike-transport.js?v=spike-22";
+import { bindSpikeFaultReports } from "./spike-faults.js?v=spike-22";
 import { SpikeSimulator } from "./spike-simulator.js?v=spike-13";
 import { defaultRobots, targetsForGame } from "./robot-config.js?v=robot-1";
 
@@ -255,7 +255,8 @@ function controllerPresentation() {
   if (!state.controller) return ["Chưa kết nối", "Kết nối robot để chuẩn bị buổi diễn", "disconnected"];
   if (state.performanceRunning && state.preparingAudio) return ["Đang chuẩn bị", "Đang chuẩn bị audio trước khi gửi lệnh", "sending"];
   if (state.controller.state === "autonomous") {
-    return ["Đã giao bài cho hai hub", state.controller.stateMessage, state.performanceRunning ? "running" : "disconnected"];
+    const title = state.controller.connected ? "Hai hub đang tự chạy" : "Đã giao bài cho hai hub";
+    return [title, state.controller.stateMessage, state.performanceRunning ? "running" : "disconnected"];
   }
   if (state.performanceRunning && state.robotDone && !state.audioDone) return ["Đang phát audio", "Robot đã hoàn thành · Chờ audio kết thúc", "running"];
   if (state.performanceRunning && state.audioDone && !state.robotDone) return ["Robot đang chạy", "Audio đã hết · Chờ robot gửi DONE", "running"];
@@ -297,7 +298,7 @@ function renderOperator() {
   q(".connect-com", state.toolbar).disabled = connectionBusy || state.performanceRunning;
   q(".disconnect", state.toolbar).hidden = !hasTransport;
   q(".stop", state.toolbar).disabled = !state.controller.stopEnabled && !state.performanceRunning;
-  q(".stop", state.toolbar).textContent = state.controller.state === "autonomous" ? "Dừng nhạc" : "Dừng khẩn cấp";
+  q(".stop", state.toolbar).textContent = state.controller.state === "autonomous" && !connected ? "Dừng nhạc" : "Dừng khẩn cấp";
   q(".simulate", state.toolbar).disabled = hasTransport || state.performanceRunning;
   const nodes = q(".robot-nodes", state.toolbar); nodes.hidden = !spike;
   if (spike) {
@@ -317,7 +318,7 @@ function gameStatus(game) {
   const isCurrent = state.currentGameId === game.id;
   if (isCurrent && controller) {
     if (state.performanceRunning && state.preparingAudio) return ["Đang chuẩn bị audio", "sending"];
-    if (controller.state === "autonomous" && state.performanceRunning) return ["Hai hub tự chạy · Dừng robot bằng trái + phải trên Hub 1", "running"];
+    if (controller.state === "autonomous" && state.performanceRunning) return [controller.stateMessage, "running"];
     if (state.performanceRunning && state.robotDone && !state.audioDone) return ["Robot đã xong · Audio đang phát", "running"];
     if (state.performanceRunning && state.audioDone && !state.robotDone) return ["Audio đã hết · Robot đang chạy", "running"];
     if (controller.state === ControllerState.SENDING) return ["Đang gửi, chờ ACK", "sending"];
@@ -370,7 +371,10 @@ function renderActOperator() {
     ${state.platform === "spike" ? `<div class="act-targets">Não tham gia: ${escapeHtml((state.config.robots.spike.targets[game.id] || []).join(", "))}</div>` : ""}
     <div class="act-status ${variant}"><i></i><span>${escapeHtml(label)}</span></div>
     <button class="act-run ${running ? "running" : ""}" type="button" ${disabled ? "disabled" : ""}>${escapeHtml(game.runLabel)}</button>
-    ${autonomousAvailable ? '<button class="op-btn act-run-autonomous" type="button" aria-describedby="spike-autonomous-hint">Chạy tự chủ</button><div id="spike-autonomous-hint" class="audio-warning">Chế độ tự chủ: nhấn trái + phải trên Hub 1 để dừng robot.</div>' : ""}
+    ${autonomousAvailable ? '<button class="op-btn act-run-autonomous" type="button" aria-describedby="spike-autonomous-hint">Chạy tự chủ</button>' : ""}
+    ${autonomousAvailable ? `<div id="spike-autonomous-hint" class="audio-warning">${state.controller.masterInfo.passiveAutonomous
+      ? "Dừng từ web hoặc nhấn trái + phải trên Hub 1."
+      : "Nhấn trái + phải trên Hub 1 để dừng robot."}</div>` : ""}
     <div class="audio-warning act-audio-warning">${escapeHtml(oldWarning)}</div>`;
   q(".act-run", panel).addEventListener("click", () => runGame(game, panel));
   q(".act-run-autonomous", panel)?.addEventListener("click", () => runGame(game, panel, true));
@@ -419,6 +423,9 @@ async function runGame(game, panel, autonomous = false) {
       audioCompletion,
       (result) => {
         state.robotDone = !result?.handedOff;
+        if (autonomous && state.robotDone) {
+          state.audio.stop(0.15, result.stopped ? "stopped" : "robot-done");
+        }
         renderOperator();
       },
       () => {
@@ -428,13 +435,13 @@ async function runGame(game, panel, autonomous = false) {
     );
     if (performance.robot?.handedOff) {
       state.lastResults.set(game.id, { status: "handed-off" });
-    } else if (state.stopRequested || performance.audio.reason === "stopped") {
+    } else if (state.stopRequested || performance.robot?.stopped || performance.audio.reason === "stopped") {
       state.lastResults.set(game.id, { status: "stopped" });
-    } else if (!["ended", "unavailable"].includes(performance.audio.reason)) {
+    } else if (!["ended", "unavailable", "robot-done"].includes(performance.audio.reason)) {
       throw new Error("Tích trò bị gián đoạn trước khi audio kết thúc");
     } else {
       state.lastResults.set(game.id, { status: "complete", result: performance.robot });
-      showToast(`${game.name} đã hoàn thành sau khi audio kết thúc`, "info");
+      showToast(autonomous ? `${game.name} đã hoàn thành` : `${game.name} đã hoàn thành sau khi audio kết thúc`, "info");
     }
   } catch (error) {
     state.audio.stop(0.05, state.stopRequested ? "stopped" : "fault");
